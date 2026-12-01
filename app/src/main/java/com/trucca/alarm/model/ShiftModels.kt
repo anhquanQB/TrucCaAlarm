@@ -19,6 +19,15 @@ enum class GlassThemeId(val label: String) {
     TITANIUM("Pha Lê Trắng")
 }
 
+data class CustomAlarmItem(
+    val id: String,
+    val hour: Int,
+    val minute: Int,
+    val label: String = "",
+    val repeatDaily: Boolean = false,
+    val enabled: Boolean = true
+)
+
 data class DaySchedule(
     val date: String, // YYYY-MM-DD
     val morningKip: String,
@@ -82,6 +91,9 @@ data class AppSettings(
     val morningAlarmBeforeMin: Int = 60,
     val afternoonAlarmBeforeMin: Int = 60,
     val nightAlarmBeforeMin: Int = 60,
+    val napCountdownMinutes: Int = 15,
+    val napCountdownEndEpochMs: Long = 0L,
+    val customAlarms: List<CustomAlarmItem> = emptyList(),
     val watchSyncEnabled: Boolean = true,
     val watchAutoCallEnabled: Boolean = true,
     val watchCallNumber: String = "0974844351",
@@ -159,29 +171,5 @@ data class UpcomingShiftInfo(
 object DefaultScheduleData {
     val ALL_KIPS = listOf("A", "B", "C", "D", "E")
 
-    private val cycleMorning = listOf("B", "B", "C", "C", "D", "D", "E", "E", "A", "A")
-    private val cycleAfternoon = listOf("C", "D", "D", "E", "E", "A", "A", "B", "B", "C")
-    private val cycleNight = listOf("A", "A", "B", "B", "C", "C", "D", "D", "E", "E")
-
-    fun generateCycleForMonth(year: Int, month: Int, offsetDayIndex: Int = 0): List<DaySchedule> {
-        val ym = YearMonth.of(year, month)
-        val result = mutableListOf<DaySchedule>()
-        for (day in 1..ym.lengthOfMonth()) {
-            val idx = ((day - 1 + offsetDayIndex) % 10 + 10) % 10
-            val dateStr = LocalDate.of(year, month, day).toString()
-            result.add(
-                DaySchedule(
-                    date = dateStr,
-                    morningKip = cycleMorning[idx],
-                    afternoonKip = cycleAfternoon[idx],
-                    nightKip = cycleNight[idx]
-                )
-            )
-        }
-        return result
-    }
-
-    fun initialSchedules(): List<DaySchedule> {
-        return generateCycleForMonth(2026, 11, 0) + generateCycleForMonth(2026, 12, 0)
-    }
+    fun initialSchedules(): List<DaySchedule> = emptyList()
 }
