@@ -1,6 +1,7 @@
 package com.trucca.alarm
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -10,11 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
-import androidx.lifecycle.lifecycleScope
-import com.google.android.gms.tasks.Tasks
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -23,9 +20,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import com.trucca.alarm.model.GlassThemeId
-import kotlinx.coroutines.delay
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
@@ -33,10 +30,16 @@ import com.trucca.alarm.alarm.ShiftAlarmScheduler
 import com.trucca.alarm.alarm.WatchNotifier
 import com.trucca.alarm.data.ScheduleRepository
 import com.trucca.alarm.model.AppSettings
+import com.trucca.alarm.model.DaySchedule
+import com.trucca.alarm.model.GlassThemeId
 import com.trucca.alarm.parser.OfficeScheduleParser
 import com.trucca.alarm.ui.MainScreen
 import com.trucca.alarm.ui.theme.TrucCaTheme
 import com.trucca.alarm.widget.ShiftWidgetProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.YearMonth
 
 class MainActivity : ComponentActivity() {
@@ -75,7 +78,6 @@ class MainActivity : ComponentActivity() {
                 mutableStateOf(appSettings.resolvedTheme())
             }
 
-            // Balanced shuffle bag: every color appears equally in random order, changing every 60s
             LaunchedEffect(appSettings.autoRandomThemeEnabled) {
                 if (appSettings.autoRandomThemeEnabled) {
                     val bag = mutableListOf<GlassThemeId>()
@@ -105,7 +107,10 @@ class MainActivity : ComponentActivity() {
                     statusMessage = statusMessage,
                     onClearStatus = { statusMessage = null },
                     onSettingsChanged = { updated ->
-                        val onlyThemeChanged = updated.copy(themeId = appSettings.themeId, autoRandomThemeEnabled = appSettings.autoRandomThemeEnabled) == appSettings
+                        val onlyThemeChanged = updated.copy(
+                            themeId = appSettings.themeId,
+                            autoRandomThemeEnabled = appSettings.autoRandomThemeEnabled
+                        ) == appSettings
                         repo.saveSettings(updated)
                         val persisted = repo.getSettings()
                         appSettings = persisted
@@ -152,9 +157,60 @@ class MainActivity : ComponentActivity() {
                         val kip = appSettings.effectiveKipForMonth(YearMonth.now())
                         val members = appSettings.effectiveKipMembersForMonth(YearMonth.now())[kip].orEmpty()
                         WatchNotifier.sendTestWatchNotification(this, kip, members)
-                        statusMessage = "Đã gửi thông báo thử (kèm tên thành viên Kíp $kip) sang Huawei Watch GT 6 Pro."
+                        statusMessage = "Đã gửi thông báo thử (kèm tên thành viên Kíp $kip) sang đồng hồ thông minh."
+                    },
+                    onStartNapCountdown = { minutes ->
+                        ShiftAlarmScheduler.startNapCountdown(this, minutes)
+                        appSettings = repo.getSettings()
+                        statusMessage = "Đã bật bộ đếm ngược ngủ thêm $minutes phút. Hết giờ sẽ rung điện thoại và đẩy thông báo đồng hồ."
+                    },
+                    onCancelNapCountdown = {
+                        ShiftAlarmScheduler.cancelNapCountdown(this)
+                        appSettings = repo.getSettings()
+                        statusMessage = "Đã hủy bộ đếm ngược ngủ thêm."
+                    },
+                    onOpenDevicePermissionGuide = {
+                        openManufacturerPermissionPage()
                     }
                 )
+            }
+        }
+    }
+
+    private fun openManufacturerPermissionPage() {
+        val brand = Build.MANUFACTURER.orEmpty().lowercase()
+        val intents = buildList {
+            if (brand.contains("xiaomi") || brand.contains("redmi") || brand.contains("poco")) {
+                add(Intent("miui.intent.action.APP_PERM_EDITOR").apply {
+                    putExtra("extra_pkgname", packageName)
+                })
+            }
+            if (brand.contains("huawei") || brand.contains("honor")) {
+                add(Intent().apply {
+                    component = android.content.ComponentName(
+                        "com.huawei.systemmanager",
+                        "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"
+                    )
+                })
+            }
+            if (brand.contains("oppo") || brand.contains("realme") || brand.contains("oneplus")) {
+                add(Intent().apply {
+                    component = android.content.ComponentName(
+                        "com.coloros.safecenter",
+                        "com.coloros.safecenter.startupapp.StartupAppListActivity"
+                    )
+                })
+            }
+            add(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", packageName, null)
+            })
+        }
+
+        for (candidate in intents) {
+            try {
+                startActivity(candidate.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                return
+            } catch (_: Exception) {
             }
         }
     }
@@ -192,20 +248,11 @@ class MainActivity : ComponentActivity() {
             targetYear = pendingYear,
             targetMonth = pendingMonth
         )
-        if (result.schedules.isNotEmpty() || result.kipMembers.isNotEmpty()) {
-            if (result.kipMembers.isNotEmpty()) {
-                repo.upsertMonthlyKipMembers(YearMonth.of(pendingYear, pendingMonth), result.kipMembers)
-                appSettings = repo.getSettings()
-            }
-            if (result.schedules.isNotEmpty()) {
-                repo.upsertSchedules(result.schedules)
-            }
-            val count = ShiftAlarmScheduler.rescheduleAll(this)
-            ShiftWidgetProvider.updateAllWidgets(this)
-            statusMessage = "${result.summary} Đã tự động lên lịch $count báo thức."
-        } else {
-            statusMessage = result.summary
-        }
+        applyParsedImportResult(
+            schedules = result.schedules,
+            kipMembers = result.kipMembers,
+            summaryText = result.summary
+        )
     }
 
     private fun handlePdfImport(uri: Uri) {
@@ -217,14 +264,21 @@ class MainActivity : ComponentActivity() {
                     withContext(Dispatchers.Main) { statusMessage = "Không mở được file PDF đã chọn." }
                     return@launch
                 }
-                val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-                var bestSchedules = emptyList<com.trucca.alarm.model.DaySchedule>()
+                val recognizer = try {
+                    TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+                } catch (e: Exception) {
+                    withContext(Dispatchers.Main) {
+                        statusMessage = "Thiết bị chưa hỗ trợ bộ nhận diện chữ OCR (${e.localizedMessage ?: "thiếu dịch vụ"}). Bạn có thể nhập file Excel (.xlsx), Word (.docx) hoặc CSV."
+                    }
+                    return@launch
+                }
+
+                var bestSchedules = emptyList<DaySchedule>()
                 var bestMembers = emptyMap<String, String>()
                 var matchedPage = -1
 
                 pfd.use { descriptor ->
                     PdfRenderer(descriptor).use { renderer ->
-                        // Scan from last page first (Phụ lục 2 lịch trực usually at end of PDF)
                         for (pageIndex in (renderer.pageCount - 1) downTo 0) {
                             val bitmap = renderer.openPage(pageIndex).use { page ->
                                 val scale = 2
@@ -259,24 +313,19 @@ class MainActivity : ComponentActivity() {
 
                 withContext(Dispatchers.Main) {
                     if (bestSchedules.isNotEmpty() || bestMembers.isNotEmpty()) {
-                        if (bestMembers.isNotEmpty()) {
-                            repo.upsertMonthlyKipMembers(YearMonth.of(pendingYear, pendingMonth), bestMembers)
-                            appSettings = repo.getSettings()
-                        }
-                        if (bestSchedules.isNotEmpty()) {
-                            repo.upsertSchedules(bestSchedules)
-                        }
-                        val count = ShiftAlarmScheduler.rescheduleAll(this@MainActivity)
-                        ShiftWidgetProvider.updateAllWidgets(this@MainActivity)
                         val crewNote = if (bestMembers.isNotEmpty()) " (kèm nhân sự ${bestMembers.size} kíp)" else ""
-                        statusMessage = "Đã đọc được ${bestSchedules.size} ngày trực từ trang $matchedPage file PDF cho tháng %02d/%04d$crewNote và đồng bộ $count báo thức.".format(pendingMonth, pendingYear)
+                        applyParsedImportResult(
+                            schedules = bestSchedules,
+                            kipMembers = bestMembers,
+                            summaryText = "Đã đọc được ${bestSchedules.size} ngày trực từ trang $matchedPage file PDF cho tháng %02d/%04d$crewNote.".format(pendingMonth, pendingYear)
+                        )
                     } else {
-                        statusMessage = "Không tách được bảng 3 hàng Sáng/Chiều/Đêm trong file PDF này. Bạn có thể thử nhập bằng file Excel (.xlsx) hoặc nút Tạo nhanh theo chu kỳ 10 ngày."
+                        statusMessage = "Không tách được bảng phân ca trong file PDF này. Bạn có thể thử ảnh chụp màn hình rõ nét, file Excel (.xlsx) hoặc Word (.docx)."
                     }
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
-                    statusMessage = "Lỗi đọc file PDF: ${e.localizedMessage}"
+                    statusMessage = "Không thể chạy OCR PDF trên thiết bị này (${e.localizedMessage ?: "lỗi dịch vụ"}). Hãy dùng file Excel/Word/CSV."
                 }
             }
         }
@@ -294,25 +343,41 @@ class MainActivity : ComponentActivity() {
                         targetMonth = pendingMonth
                     )
                     if (result.schedules.isNotEmpty() || result.kipMembers.isNotEmpty()) {
-                        if (result.kipMembers.isNotEmpty()) {
-                            repo.upsertMonthlyKipMembers(YearMonth.of(pendingYear, pendingMonth), result.kipMembers)
-                            appSettings = repo.getSettings()
-                        }
-                        if (result.schedules.isNotEmpty()) {
-                            repo.upsertSchedules(result.schedules)
-                        }
-                        val count = ShiftAlarmScheduler.rescheduleAll(this)
-                        ShiftWidgetProvider.updateAllWidgets(this)
-                        statusMessage = "${result.summary} Hãy mở tab Lịch tháng để rà soát lại. Đã đặt $count báo thức."
+                        applyParsedImportResult(
+                            schedules = result.schedules,
+                            kipMembers = result.kipMembers,
+                            summaryText = "${result.summary} Hãy mở tab Lịch tháng để rà soát lại."
+                        )
                     } else {
-                        statusMessage = "Ảnh chưa đủ rõ để tách 3 hàng Sáng/Chiều/Đêm. Bạn nên dùng file Excel (.xlsx), Word (.docx) hoặc nút 'Tạo nhanh theo chu kỳ 10 ngày'."
+                        statusMessage = "Ảnh chưa đủ rõ để tách nội dung phân ca. Bạn có thể chụp rõ hơn hoặc dùng file Excel (.xlsx), Word (.docx), CSV."
                     }
                 }
-                .addOnFailureListener {
-                    statusMessage = "Không thể nhận diện chữ từ ảnh đã chọn."
+                .addOnFailureListener { err ->
+                    statusMessage = "Thiết bị không hỗ trợ nhận diện ảnh OCR (${err.localizedMessage ?: "lỗi dịch vụ"}). Bạn có thể nhập bằng file Excel/Word/CSV."
                 }
         } catch (e: Exception) {
-            statusMessage = "Lỗi đọc ảnh: ${e.localizedMessage}"
+            statusMessage = "Không thể mở ảnh OCR trên thiết bị này (${e.localizedMessage ?: "lỗi dịch vụ"})."
+        }
+    }
+
+    private fun applyParsedImportResult(
+        schedules: List<DaySchedule>,
+        kipMembers: Map<String, String>,
+        summaryText: String
+    ) {
+        if (schedules.isNotEmpty() || kipMembers.isNotEmpty()) {
+            if (kipMembers.isNotEmpty()) {
+                repo.upsertMonthlyKipMembers(YearMonth.of(pendingYear, pendingMonth), kipMembers)
+                appSettings = repo.getSettings()
+            }
+            if (schedules.isNotEmpty()) {
+                repo.upsertSchedules(schedules)
+            }
+            val count = ShiftAlarmScheduler.rescheduleAll(this)
+            ShiftWidgetProvider.updateAllWidgets(this)
+            statusMessage = "$summaryText Đã đồng bộ $count báo thức."
+        } else {
+            statusMessage = summaryText
         }
     }
 
