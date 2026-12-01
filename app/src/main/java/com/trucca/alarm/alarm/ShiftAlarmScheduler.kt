@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import androidx.core.content.ContextCompat
 import com.trucca.alarm.MainActivity
 import com.trucca.alarm.data.ScheduleRepository
 import com.trucca.alarm.model.LunarCalendarUtil
@@ -18,6 +19,25 @@ object ShiftAlarmScheduler {
     private const val MAX_SCHEDULED_ALARMS = 14
     private const val BASE_REQUEST_CODE = 5000
     private const val TEST_REQUEST_CODE = 9999
+
+    fun startNapCountdown(context: Context, minutes: Int) {
+        val safeMin = minutes.coerceIn(1, 180)
+        val intent = Intent(context, AlarmService::class.java).apply {
+            action = AlarmService.ACTION_START_NAP_TIMER
+            putExtra(AlarmService.EXTRA_NAP_MINUTES, safeMin)
+        }
+        try {
+            ContextCompat.startForegroundService(context, intent)
+        } catch (_: Exception) {
+            context.startService(intent)
+        }
+    }
+
+    fun cancelNapCountdown(context: Context) {
+        val repo = ScheduleRepository(context)
+        val current = repo.getSettings()
+        repo.saveSettings(current.copy(napCountdownEndEpochMs = 0L))
+    }
 
     fun rescheduleAll(context: Context): Int {
         cancelAll(context)
@@ -43,7 +63,7 @@ object ShiftAlarmScheduler {
                 val range = settings.shiftTimeConfig.formattedRange(shift.shiftType)
                 val title = "${shift.shiftType.displayName} • Kíp ${shift.kip}"
                 val lunarTag = LunarCalendarUtil.fromSolar(shift.shiftDate).compactTag()
-                val detail = "$range • ${shift.shiftDate.format(dateFmt)} $lunarTag"
+                val detail = "$range • ${shift.shiftDate.format(dateFmt)}$lunarTag"
 
                 scheduleExact(
                     context = context,
@@ -76,7 +96,7 @@ object ShiftAlarmScheduler {
         val detail = if (nextShift != null) {
             val range = settings.shiftTimeConfig.formattedRange(nextShift.shiftType)
             val lunarTag = LunarCalendarUtil.fromSolar(nextShift.shiftDate).compactTag()
-            "$range • ${nextShift.shiftDate.format(dateFmt)} $lunarTag"
+            "$range • ${nextShift.shiftDate.format(dateFmt)}$lunarTag"
         } else {
             "07:00 – 15:00"
         }
