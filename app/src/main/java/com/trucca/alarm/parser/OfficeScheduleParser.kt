@@ -75,15 +75,16 @@ object OfficeScheduleParser {
                 first.contains("ngày") || first.contains("ngay") -> dayRow = cleaned
                 first.contains("sáng") || first.contains("sang") -> morningRow = cleaned
                 first.contains("chiều") || first.contains("chieu") -> afternoonRow = cleaned
-                first.contains("đêm") || first.contains("dem") -> nightRow = cleaned
+                first.contains("đêm") || first.contains("dem") || first.contains("khuya") -> nightRow = cleaned
             }
         }
 
-        if (morningRow == null || afternoonRow == null || nightRow == null) {
+        val availableShiftRows = listOfNotNull(morningRow, afternoonRow, nightRow)
+        if (availableShiftRows.isEmpty()) {
             val msg = if (extractedMembers.isNotEmpty()) {
-                "Đã đọc được nhân sự ${extractedMembers.size} kíp nhưng chưa tìm thấy đủ 3 hàng 'Sáng', 'Chiều', 'Đêm'."
+                "Đã đọc được nhân sự ${extractedMembers.size} kíp nhưng chưa tìm thấy hàng 'Sáng', 'Chiều', 'Đêm'."
             } else {
-                "Chưa tìm thấy đủ 3 hàng 'Sáng', 'Chiều', 'Đêm' trong tệp."
+                "Chưa tìm thấy hàng 'Sáng', 'Chiều', 'Đêm' trong tệp."
             }
             return ParseResult(emptyList(), msg, extractedMembers)
         }
@@ -92,15 +93,21 @@ object OfficeScheduleParser {
         val maxDay = ym.lengthOfMonth()
         val result = mutableListOf<DaySchedule>()
 
-        val colCount = maxOf(dayRow?.size ?: 0, morningRow.size, afternoonRow.size, nightRow.size)
+        val colCount = maxOf(
+            dayRow?.size ?: 0,
+            morningRow?.size ?: 0,
+            afternoonRow?.size ?: 0,
+            nightRow?.size ?: 0
+        )
 
         var sequentialDay = 1
         for (col in 1 until colCount) {
-            val dayNum = dayRow?.getOrNull(col)?.filter { it.isDigit() }?.toIntOrNull() ?: sequentialDay
+            val rawDayNum = dayRow?.getOrNull(col)?.filter { it.isDigit() }?.toIntOrNull()
+            val dayNum = rawDayNum ?: sequentialDay
             if (dayNum in 1..maxDay) {
-                val mKip = normalizeKip(morningRow.getOrNull(col))
-                val aKip = normalizeKip(afternoonRow.getOrNull(col))
-                val nKip = normalizeKip(nightRow.getOrNull(col))
+                val mKip = normalizeKip(morningRow?.getOrNull(col))
+                val aKip = normalizeKip(afternoonRow?.getOrNull(col))
+                val nKip = normalizeKip(nightRow?.getOrNull(col))
                 if (mKip.isNotEmpty() || aKip.isNotEmpty() || nKip.isNotEmpty()) {
                     val mClean = mKip.ifEmpty { "-" }
                     val aClean = aKip.ifEmpty { "-" }
@@ -118,7 +125,11 @@ object OfficeScheduleParser {
                     )
                 }
             }
-            sequentialDay++
+            if (rawDayNum != null && rawDayNum in 1..maxDay) {
+                sequentialDay = rawDayNum + 1
+            } else {
+                sequentialDay++
+            }
         }
 
         val crewSuffix = if (extractedMembers.isNotEmpty()) {
@@ -140,33 +151,43 @@ object OfficeScheduleParser {
         val kipLineCandidates = mutableListOf<List<String>>()
         val ocrMembers = extractKipMembersFromLines(lines)
 
+        // Hỗ trợ ảnh chụp màn hình có hàng "Ngày 1 2 3..." hoặc từng dòng/khối bị ngắt
+        var detectedDayHeader: List<String>? = null
         for (line in lines) {
             val lower = line.lowercase()
             val tokens = Regex("\\b[A-Ea-e]\\b").findAll(line).map { it.value.uppercase() }.toList()
+            val dayNums = Regex("\\b([1-9]|[12][0-9]|3[01])\\b").findAll(line).map { it.value }.toList()
+
+            if ((lower.startsWith("ngày") || lower.startsWith("ngay")) && dayNums.size >= 2) {
+                detectedDayHeader = listOf("Ngày") + dayNums
+                continue
+            }
+
             val label = when {
-                lower.startsWith("sáng") || lower.startsWith("sang") -> "Sáng"
-                lower.startsWith("chiều") || lower.startsWith("chieu") -> "Chiều"
-                lower.startsWith("đêm") || lower.startsWith("dem") -> "Đêm"
+                lower.contains("sáng") || lower.contains("sang") -> "Sáng"
+                lower.contains("chiều") || lower.contains("chieu") -> "Chiều"
+                lower.contains("đêm") || lower.contains("dem") || lower.contains("khuya") -> "Đêm"
                 else -> null
             }
             if (label != null && tokens.isNotEmpty()) {
                 rows.add(listOf(label) + tokens)
-            } else if (tokens.size >= 10) {
+            } else if (tokens.size >= 3) {
                 kipLineCandidates.add(tokens)
             }
         }
 
-        val baseResult = if (rows.size < 3 && kipLineCandidates.size >= 3) {
-            val fallbackRows = listOf(
-                listOf("Sáng") + kipLineCandidates[0],
-                listOf("Chiều") + kipLineCandidates[1],
-                listOf("Đêm") + kipLineCandidates[2]
-            )
-            parseRowsMatrix(fallbackRows, targetYear, targetMonth)
-        } else {
-            parseRowsMatrix(rows, targetYear, targetMonth)
+        val finalRows = mutableListOf<List<String>>()
+        detectedDayHeader?.let { finalRows.add(it) }
+        if (rows.isNotEmpty()) {
+            finalRows.addAll(rows)
+        } else if (kipLineCandidates.isNotEmpty()) {
+            val labels = listOf("Sáng", "Chiều", "Đêm")
+            kipLineCandidates.take(3).forEachIndexed { i, tok ->
+                finalRows.add(listOf(labels.getOrElse(i) { "Sáng" }) + tok)
+            }
         }
 
+        val baseResult = parseRowsMatrix(finalRows, targetYear, targetMonth)
         val mergedMembers = if (ocrMembers.isNotEmpty()) ocrMembers else baseResult.kipMembers
         val enrichedSchedules = if (mergedMembers.isNotEmpty()) {
             baseResult.schedules.map { s ->
@@ -391,7 +412,7 @@ object OfficeScheduleParser {
         if (combinedResult.schedules.isNotEmpty() || combinedResult.kipMembers.isNotEmpty()) {
             return combinedResult
         }
-        return ParseResult(emptyList(), "Không tìm thấy bảng có 3 hàng Sáng/Chiều/Đêm trong file Excel.")
+        return ParseResult(emptyList(), "Không tìm thấy bảng có hàng Sáng/Chiều/Đêm trong file Excel.")
     }
 
     private fun parseSharedStrings(bytes: ByteArray): List<String> {
