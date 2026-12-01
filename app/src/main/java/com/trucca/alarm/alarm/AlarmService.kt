@@ -6,6 +6,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -16,6 +17,7 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
 import com.trucca.alarm.R
+import com.trucca.alarm.data.ScheduleRepository
 
 class AlarmService : Service() {
 
@@ -23,10 +25,12 @@ class AlarmService : Service() {
         const val ACTION_START_1H = "com.trucca.alarm.START_1H"
         const val ACTION_SNOOZE_1MIN = "com.trucca.alarm.SNOOZE_1MIN"
         const val ACTION_CANCEL_1H = "com.trucca.alarm.CANCEL_1H"
+        const val ACTION_START_NAP_TIMER = "com.trucca.alarm.START_NAP_TIMER"
 
         const val EXTRA_TITLE = "extra_title"
         const val EXTRA_DETAIL = "extra_detail"
         const val EXTRA_NOTIF_ID = "extra_notif_id"
+        const val EXTRA_NAP_MINUTES = "extra_nap_minutes"
 
         private const val CHANNEL_ID = "trucca_huawei_watch_msg_v4"
         private const val FG_ID = 7701
@@ -35,6 +39,14 @@ class AlarmService : Service() {
         private const val WINDOW_MS = 60L * 60L * 1000L
         private const val SNOOZE_MS = 60L * 1000L
         private const val PULSE_INTERVAL_MS = 2_200L
+
+        private val COMPANION_WATCH_PACKAGES = listOf(
+            "com.huawei.health",
+            "com.garmin.android.apps.connectmobile",
+            "com.mi.health",
+            "com.huami.watch.hmwatchmanager",
+            "com.samsung.android.app.watchmanager"
+        )
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -70,7 +82,19 @@ class AlarmService : Service() {
             stopAll()
             return@Runnable
         }
+        wakeCompanionWatchApps()
         startVibCycle()
+    }
+
+    private val napFinishTask = Runnable {
+        val repo = ScheduleRepository(this)
+        val current = repo.getSettings()
+        if (current.napCountdownEndEpochMs > 0L) {
+            repo.saveSettings(current.copy(napCountdownEndEpochMs = 0L))
+        }
+        shiftTitle = "Hết giờ ngủ thêm"
+        shiftDetail = "Đã đếm ngược về 0 phút • Dậy trực ca!"
+        startSession()
     }
 
     private val expireTask = Runnable { stopAll() }
@@ -95,6 +119,10 @@ class AlarmService : Service() {
                 shiftDetail = intent.getStringExtra(EXTRA_DETAIL)?.ifBlank { "Đến giờ chuẩn bị vào ca!" } ?: "Đến giờ chuẩn bị vào ca!"
                 startSession()
             }
+            ACTION_START_NAP_TIMER -> {
+                val minutes = intent.getIntExtra(EXTRA_NAP_MINUTES, 15).coerceIn(1, 180)
+                startNapCountdown(minutes)
+            }
             ACTION_SNOOZE_1MIN -> snooze1Min()
             ACTION_CANCEL_1H -> {
                 val extraNotifId = intent.getIntExtra(EXTRA_NOTIF_ID, -1)
@@ -107,6 +135,23 @@ class AlarmService : Service() {
         return START_NOT_STICKY
     }
 
+    private fun startNapCountdown(minutes: Int) {
+        handler.removeCallbacks(napFinishTask)
+        val delayMs = minutes * 60L * 1000L
+        val targetEpoch = System.currentTimeMillis() + delayMs
+        val repo = ScheduleRepository(this)
+        val settings = repo.getSettings()
+        repo.saveSettings(
+            settings.copy(
+                napCountdownMinutes = minutes,
+                napCountdownEndEpochMs = targetEpoch
+            )
+        )
+        acquireWakeLock()
+        startForeground(FG_ID, buildFgNotif("Đang đếm ngược ngủ thêm $minutes phút"))
+        handler.postDelayed(napFinishTask, delayMs)
+    }
+
     private fun startSession() {
         clearTimers()
         val now = System.currentTimeMillis()
@@ -115,6 +160,7 @@ class AlarmService : Service() {
         seq = 0
 
         acquireWakeLock()
+        wakeCompanionWatchApps()
         startForeground(FG_ID, buildFgNotif("Đang rung trong 1 giờ"))
         handler.postDelayed(expireTask, WINDOW_MS)
         startVibCycle()
@@ -125,6 +171,7 @@ class AlarmService : Service() {
         handler.removeCallbacks(pulseTask)
         vibActive = true
         acquireWakeLock()
+        wakeCompanionWatchApps()
         updateFgNotif("Đang rung liên tục")
         openPopup()
         handler.post(pulseTask)
@@ -160,6 +207,30 @@ class AlarmService : Service() {
         sendBroadcast(Intent(WakePopupActivity.ACTION_CLOSE_POPUP).setPackage(packageName))
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    private fun wakeCompanionWatchApps() {
+        val settings = ScheduleRepository(this).getSettings()
+        if (!settings.watchSyncEnabled) return
+        val pm = packageManager
+        for (pkg in COMPANION_WATCH_PACKAGES) {
+            try {
+                pm.getPackageInfo(pkg, 0)
+                val launchIntent = pm.getLaunchIntentForPackage(pkg)?.apply {
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    )
+                }
+                if (launchIntent != null) {
+                    startActivity(launchIntent)
+                    break
+                }
+            } catch (_: PackageManager.NameNotFoundException) {
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private fun buildPopupIntent(): Intent = Intent(this, WakePopupActivity::class.java).apply {
@@ -289,6 +360,7 @@ class AlarmService : Service() {
         handler.removeCallbacks(pulseTask)
         handler.removeCallbacks(resumeTask)
         handler.removeCallbacks(expireTask)
+        handler.removeCallbacks(napFinishTask)
     }
 
     private fun createChannel() {
