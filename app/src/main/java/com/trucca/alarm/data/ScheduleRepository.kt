@@ -6,8 +6,8 @@ import com.google.gson.reflect.TypeToken
 import com.trucca.alarm.model.ActiveShiftInfo
 import com.trucca.alarm.model.AppSettings
 import com.trucca.alarm.model.DaySchedule
-import com.trucca.alarm.model.LearnedSwapPattern
 import com.trucca.alarm.model.DefaultScheduleData
+import com.trucca.alarm.model.LearnedSwapPattern
 import com.trucca.alarm.model.ShiftType
 import com.trucca.alarm.model.UpcomingShiftInfo
 import java.time.Duration
@@ -94,22 +94,14 @@ class ScheduleRepository(context: Context) {
         cachedSchedules?.let { return it }
         val raw = prefs.getString(KEY_SCHEDULES, null)
         val loaded: Map<String, DaySchedule> = if (raw.isNullOrBlank()) {
-            val defaults = DefaultScheduleData.initialSchedules().associateBy { it.date }
-            saveSchedulesMap(defaults)
-            defaults
+            emptyMap()
         } else {
             try {
                 val type = object : TypeToken<List<DaySchedule>>() {}.type
                 val list: List<DaySchedule> = gson.fromJson(raw, type) ?: emptyList()
-                if (list.isEmpty()) {
-                    val defaults = DefaultScheduleData.initialSchedules().associateBy { it.date }
-                    saveSchedulesMap(defaults)
-                    defaults
-                } else {
-                    list.associateBy { it.date }
-                }
+                list.associateBy { it.date }
             } catch (_: Exception) {
-                DefaultScheduleData.initialSchedules().associateBy { it.date }
+                emptyMap()
             }
         }
         cachedSchedules = loaded
@@ -137,7 +129,7 @@ class ScheduleRepository(context: Context) {
             }
         }
         saveSchedulesMap(current)
-        // Dong bo lich goc cho cac ngay moi nhap de nut "Lich goc" khong xoa mat thang moi nhap
+
         val orig = loadSchedulesByKey(KEY_ORIGINAL_SCHEDULES)?.toMutableMap() ?: current.toMutableMap()
         items.forEach { incoming ->
             val existing = orig[incoming.date]
@@ -156,12 +148,16 @@ class ScheduleRepository(context: Context) {
 
     fun applySwapSchedules(updatedDays: List<DaySchedule>) {
         val current = getAllSchedules()
-        // Luu ban lich goc truoc lan doi ca dau tien (neu chua co)
-        if (prefs.getString(KEY_ORIGINAL_SCHEDULES, null).isNullOrBlank()) {
+        if (prefs.getString(KEY_ORIGINAL_SCHEDULES, null).isNullOrBlank() && current.isNotEmpty()) {
             saveSchedulesByKey(KEY_ORIGINAL_SCHEDULES, current)
         }
-        // Luu ban sao ngay truoc lan doi ca nay de co the "Hoan tac"
-        saveSchedulesByKey(KEY_LAST_SWAP_BACKUP, current)
+
+        val undoStack = loadHistoryStack(KEY_UNDO_STACK).toMutableList()
+        undoStack.add(current.values.sortedBy { it.date })
+        saveHistoryStack(KEY_UNDO_STACK, undoStack.takeLast(20))
+
+        // Thao tác mới xóa lịch sử Redo cũ
+        prefs.edit().remove(KEY_REDO_STACK).apply()
 
         val next = current.toMutableMap()
         updatedDays.forEach { incoming ->
@@ -179,28 +175,117 @@ class ScheduleRepository(context: Context) {
         saveSchedulesMap(next)
     }
 
-    fun hasSwapBackup(): Boolean {
-        return !prefs.getString(KEY_LAST_SWAP_BACKUP, null).isNullOrBlank()
-    }
+    fun canUndoSwap(): Boolean = loadHistoryStack(KEY_UNDO_STACK).isNotEmpty()
+
+    fun canRedoSwap(): Boolean = loadHistoryStack(KEY_REDO_STACK).isNotEmpty()
 
     fun undoLastSwap(): Boolean {
-        val backup = loadSchedulesByKey(KEY_LAST_SWAP_BACKUP) ?: return false
-        if (backup.isEmpty()) return false
-        saveSchedulesMap(backup)
-        prefs.edit().remove(KEY_LAST_SWAP_BACKUP).apply()
+        val undoStack = loadHistoryStack(KEY_UNDO_STACK).toMutableList()
+        if (undoStack.isEmpty()) return false
+        val previousSnapshot = undoStack.removeAt(undoStack.lastIndex).associateBy { it.date }
+
+        val currentList = getAllSchedules().values.sortedBy { it.date }
+        val redoStack = loadHistoryStack(KEY_REDO_STACK).toMutableList()
+        redoStack.add(currentList)
+        saveHistoryStack(KEY_REDO_STACK, redoStack.takeLast(20))
+
+        saveHistoryStack(KEY_UNDO_STACK, undoStack)
+        saveSchedulesMap(previousSnapshot)
+        return true
+    }
+
+    fun redoLastSwap(): Boolean {
+        val redoStack = loadHistoryStack(KEY_REDO_STACK).toMutableList()
+        if (redoStack.isEmpty()) return false
+        val nextSnapshot = redoStack.removeAt(redoStack.lastIndex).associateBy { it.date }
+
+        val currentList = getAllSchedules().values.sortedBy { it.date }
+        val undoStack = loadHistoryStack(KEY_UNDO_STACK).toMutableList()
+        undoStack.add(currentList)
+        saveHistoryStack(KEY_UNDO_STACK, undoStack.takeLast(20))
+
+        saveHistoryStack(KEY_REDO_STACK, redoStack)
+        saveSchedulesMap(nextSnapshot)
         return true
     }
 
     fun restoreOriginalSchedule(): Boolean {
         val original = loadSchedulesByKey(KEY_ORIGINAL_SCHEDULES)
-        val target = if (!original.isNullOrEmpty()) {
-            original
-        } else {
-            DefaultScheduleData.initialSchedules().associateBy { it.date }
-        }
-        saveSchedulesMap(target)
-        prefs.edit().remove(KEY_LAST_SWAP_BACKUP).apply()
+        if (original.isNullOrEmpty()) return false
+        val currentList = getAllSchedules().values.sortedBy { it.date }
+        val undoStack = loadHistoryStack(KEY_UNDO_STACK).toMutableList()
+        undoStack.add(currentList)
+        saveHistoryStack(KEY_UNDO_STACK, undoStack.takeLast(20))
+        prefs.edit().remove(KEY_REDO_STACK).apply()
+        saveSchedulesMap(original)
         return true
+    }
+
+    fun deleteMonthSchedule(yearMonth: YearMonth): Boolean {
+        val prefix = "%04d-%02d-".format(yearMonth.year, yearMonth.monthValue)
+        val current = getAllSchedules()
+        val filtered = current.filterKeys { !it.startsWith(prefix) }
+        if (filtered.size == current.size) return false
+        saveSchedulesMap(filtered)
+
+        val orig = loadSchedulesByKey(KEY_ORIGINAL_SCHEDULES)?.filterKeys { !it.startsWith(prefix) }
+        if (orig != null) saveSchedulesByKey(KEY_ORIGINAL_SCHEDULES, orig)
+
+        val settings = getSettings()
+        val key = settings.monthKey(yearMonth)
+        if (key in settings.monthlyKipMap || key in settings.monthlyKipMembers) {
+            saveSettings(
+                settings.copy(
+                    monthlyKipMap = settings.monthlyKipMap - key,
+                    monthlyKipMembers = settings.monthlyKipMembers - key
+                )
+            )
+        }
+        return true
+    }
+
+    fun keepRecentMonthsOnly(keepCount: Int = 2): Int {
+        val safeKeep = keepCount.coerceIn(1, 3)
+        val current = getAllSchedules()
+        if (current.isEmpty()) return 0
+
+        val monthsPresent = current.keys
+            .mapNotNull { dateStr ->
+                if (dateStr.length >= 7) {
+                    try { YearMonth.parse(dateStr.substring(0, 7)) } catch (_: Exception) { null }
+                } else null
+            }
+            .distinct()
+            .sorted()
+
+        if (monthsPresent.size <= safeKeep) return 0
+        val keptMonths = monthsPresent.takeLast(safeKeep).toSet()
+        val keptPrefixes = keptMonths.map { "%04d-%02d-".format(it.year, it.monthValue) }
+
+        val filtered = current.filterKeys { dateStr -> keptPrefixes.any { dateStr.startsWith(it) } }
+        val removedCount = current.size - filtered.size
+        if (removedCount > 0) {
+            saveSchedulesMap(filtered)
+            val orig = loadSchedulesByKey(KEY_ORIGINAL_SCHEDULES)?.filterKeys { dateStr ->
+                keptPrefixes.any { dateStr.startsWith(it) }
+            }
+            if (orig != null) saveSchedulesByKey(KEY_ORIGINAL_SCHEDULES, orig)
+        }
+        return removedCount
+    }
+
+    private fun loadHistoryStack(key: String): List<List<DaySchedule>> {
+        val raw = prefs.getString(key, null) ?: return emptyList()
+        return try {
+            val type = object : TypeToken<List<List<DaySchedule>>>() {}.type
+            gson.fromJson(raw, type) ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun saveHistoryStack(key: String, stack: List<List<DaySchedule>>) {
+        prefs.edit().putString(key, gson.toJson(stack)).apply()
     }
 
     private fun loadSchedulesByKey(key: String): Map<String, DaySchedule>? {
@@ -351,7 +436,8 @@ class ScheduleRepository(context: Context) {
         private const val KEY_SETTINGS = "app_settings"
         private const val KEY_SCHEDULES = "day_schedules"
         private const val KEY_ORIGINAL_SCHEDULES = "original_day_schedules"
-        private const val KEY_LAST_SWAP_BACKUP = "last_swap_backup"
+        private const val KEY_UNDO_STACK = "swap_undo_stack"
+        private const val KEY_REDO_STACK = "swap_redo_stack"
         private const val KEY_LEARNED_SWAPS = "learned_swap_patterns"
 
         @Volatile
