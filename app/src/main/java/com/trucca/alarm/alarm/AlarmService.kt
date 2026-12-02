@@ -296,31 +296,38 @@ class AlarmService : Service() {
         val now = System.currentTimeMillis()
         endTimeMs = now + WINDOW_MS
         sessionActive = true
-        seq = 0
+        vibActive = true
+        seq = 1
 
         acquireWakeLock()
         updateFgNotif("Đang rung")
         handler.postDelayed(expireTask, WINDOW_MS)
-        openPopup()
         vibrateNow()
-        handler.postDelayed({ wakeCompanionWatchApps() }, 400L)
-        handler.postDelayed(pulseTask, WATCH_WARMUP_DELAY_MS)
+        openPopup()
+        wakeCompanionWatchApps()
+        pushWatchPulse(seq)
+        handler.postDelayed(pulseTask, PULSE_INTERVAL_MS)
     }
 
     private fun startVibCycle() {
         if (!sessionActive) return
         handler.removeCallbacks(pulseTask)
         vibActive = true
+        seq++
         acquireWakeLock()
         updateFgNotif("Đang rung")
-        openPopup()
         vibrateNow()
-        handler.postDelayed({ wakeCompanionWatchApps() }, 400L)
-        handler.postDelayed(pulseTask, WATCH_WARMUP_DELAY_MS)
+        openPopup()
+        wakeCompanionWatchApps()
+        pushWatchPulse(seq)
+        handler.postDelayed(pulseTask, PULSE_INTERVAL_MS)
     }
 
     private fun snooze1Min() {
-        if (!sessionActive) return
+        if (!sessionActive) {
+            sessionActive = true
+            endTimeMs = System.currentTimeMillis() + WINDOW_MS
+        }
         clearTimers()
         vibActive = false
         vibrator?.cancel()
