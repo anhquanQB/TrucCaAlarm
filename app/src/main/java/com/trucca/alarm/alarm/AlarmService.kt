@@ -26,12 +26,17 @@ class AlarmService : Service() {
         const val ACTION_SNOOZE_1MIN = "com.trucca.alarm.SNOOZE_1MIN"
         const val ACTION_CANCEL_1H = "com.trucca.alarm.CANCEL_1H"
         const val ACTION_START_NAP_TIMER = "com.trucca.alarm.START_NAP_TIMER"
+        const val ACTION_PAUSE_NAP_TIMER = "com.trucca.alarm.PAUSE_NAP_TIMER"
+        const val ACTION_RESUME_NAP_TIMER = "com.trucca.alarm.RESUME_NAP_TIMER"
+        const val ACTION_STOP_NAP_TIMER = "com.trucca.alarm.STOP_NAP_TIMER"
         const val ACTION_WARMUP_WATCH = "com.trucca.alarm.WARMUP_WATCH"
 
         const val EXTRA_TITLE = "extra_title"
         const val EXTRA_DETAIL = "extra_detail"
         const val EXTRA_NOTIF_ID = "extra_notif_id"
         const val EXTRA_NAP_MINUTES = "extra_nap_minutes"
+        const val EXTRA_NAP_SECONDS = "extra_nap_seconds"
+        const val EXTRA_NAP_LABEL = "extra_nap_label"
 
         private const val CHANNEL_ID = "trucca_huawei_watch_msg_v4"
         private const val FG_ID = 7701
@@ -84,6 +89,10 @@ class AlarmService : Service() {
     private var vibActive = false
     private var seq = 0
 
+    private var countdownRemainingMs = 0L
+    private var countdownConfiguredLabel = ""
+    private var countdownPaused = false
+
     private val pulseTask = object : Runnable {
         override fun run() {
             if (!sessionActive) return
@@ -112,14 +121,32 @@ class AlarmService : Service() {
         startVibCycle()
     }
 
+    private val napTickTask = object : Runnable {
+        override fun run() {
+            if (countdownPaused || countdownRemainingMs <= 0L) return
+            countdownRemainingMs = (countdownRemainingMs - 1_000L).coerceAtLeast(0L)
+            if (countdownRemainingMs == 0L) {
+                napFinishTask.run()
+            } else {
+                handler.postDelayed(this, 1_000L)
+            }
+        }
+    }
+
     private val napFinishTask = Runnable {
+        handler.removeCallbacks(napTickTask)
+        countdownRemainingMs = 0L
+        countdownPaused = false
         val repo = ScheduleRepository(this)
         val current = repo.getSettings()
         if (current.napCountdownEndEpochMs > 0L) {
             repo.saveSettings(current.copy(napCountdownEndEpochMs = 0L))
         }
-        shiftTitle = "Báo thức"
-        shiftDetail = "Hết giờ ngủ thêm"
+        val durationText = countdownConfiguredLabel.ifBlank {
+            ShiftAlarmScheduler.formatHms(current.napCountdownMinutes.coerceIn(1, 180) * 60L)
+        }
+        shiftTitle = "Đếm ngược"
+        shiftDetail = "HẾT GIỜ RỒI !!! ($durationText)"
         startSession()
     }
 
@@ -150,15 +177,58 @@ class AlarmService : Service() {
                 startSession()
             }
             ACTION_START_NAP_TIMER -> {
-                val minutes = intent.getIntExtra(EXTRA_NAP_MINUTES, 15).coerceIn(1, 180)
-                ensureForegroundImmediately("Ngủ thêm $minutes phút")
-                startNapCountdown(minutes)
+                val extraSeconds = intent.getLongExtra(EXTRA_NAP_SECONDS, 0L)
+                val totalSeconds = if (extraSeconds > 0L) {
+                    extraSeconds.coerceIn(1L, 24L * 3600L)
+                } else {
+                    intent.getIntExtra(EXTRA_NAP_MINUTES, 15).coerceIn(1, 180) * 60L
+                }
+                val label = intent.getStringExtra(EXTRA_NAP_LABEL)?.ifBlank {
+                    ShiftAlarmScheduler.formatHms(totalSeconds)
+                } ?: ShiftAlarmScheduler.formatHms(totalSeconds)
+                ensureForegroundImmediately("Đếm ngược $label")
+                startNapCountdownSeconds(totalSeconds, label)
+            }
+            ACTION_PAUSE_NAP_TIMER -> {
+                val passedSec = intent.getLongExtra(EXTRA_NAP_SECONDS, -1L)
+                if (passedSec >= 0L) {
+                    countdownRemainingMs = passedSec * 1_000L
+                }
+                countdownPaused = true
+                handler.removeCallbacks(napTickTask)
+                handler.removeCallbacks(napFinishTask)
+                updateFgNotif("Tạm dừng đếm ngược")
+            }
+            ACTION_RESUME_NAP_TIMER -> {
+                if (countdownRemainingMs > 0L) {
+                    countdownPaused = false
+                    val repo = ScheduleRepository(this)
+                    val targetEpoch = System.currentTimeMillis() + countdownRemainingMs
+                    repo.saveSettings(repo.getSettings().copy(napCountdownEndEpochMs = targetEpoch))
+                    updateFgNotif("Đang đếm ngược")
+                    handler.removeCallbacks(napTickTask)
+                    handler.removeCallbacks(napFinishTask)
+                    handler.postDelayed(napTickTask, 1_000L)
+                    handler.postDelayed(napFinishTask, countdownRemainingMs)
+                }
+            }
+            ACTION_STOP_NAP_TIMER -> {
+                countdownPaused = false
+                countdownRemainingMs = 0L
+                handler.removeCallbacks(napTickTask)
+                handler.removeCallbacks(napFinishTask)
+                val repo = ScheduleRepository(this)
+                repo.saveSettings(repo.getSettings().copy(napCountdownEndEpochMs = 0L))
+                if (!sessionActive) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
             }
             ACTION_WARMUP_WATCH -> {
                 ensureForegroundImmediately("Đồng bộ đồng hồ")
                 handler.postDelayed({
                     wakeCompanionWatchApps()
-                    if (!sessionActive) {
+                    if (!sessionActive && countdownRemainingMs <= 0L) {
                         stopForeground(STOP_FOREGROUND_REMOVE)
                         stopSelf()
                     }
@@ -190,21 +260,28 @@ class AlarmService : Service() {
         }
     }
 
-    private fun startNapCountdown(minutes: Int) {
+    private fun startNapCountdownSeconds(totalSeconds: Long, label: String) {
+        handler.removeCallbacks(napTickTask)
         handler.removeCallbacks(napFinishTask)
-        val delayMs = minutes * 60L * 1000L
+        val delayMs = totalSeconds * 1_000L
         val targetEpoch = System.currentTimeMillis() + delayMs
+        val mins = ((totalSeconds + 59L) / 60L).toInt().coerceIn(1, 180)
+        countdownRemainingMs = delayMs
+        countdownConfiguredLabel = label
+        countdownPaused = false
+
         val repo = ScheduleRepository(this)
         val settings = repo.getSettings()
         repo.saveSettings(
             settings.copy(
-                napCountdownMinutes = minutes,
+                napCountdownMinutes = mins,
                 napCountdownEndEpochMs = targetEpoch
             )
         )
         acquireWakeLock()
-        updateFgNotif("Ngủ thêm $minutes phút")
+        updateFgNotif("Đếm ngược $label")
         handler.postDelayed({ wakeCompanionWatchApps() }, 300L)
+        handler.postDelayed(napTickTask, 1_000L)
         handler.postDelayed(napFinishTask, delayMs)
     }
 
@@ -259,6 +336,8 @@ class AlarmService : Service() {
     private fun stopAll() {
         sessionActive = false
         vibActive = false
+        countdownPaused = false
+        countdownRemainingMs = 0L
         clearTimers()
         vibrator?.cancel()
         cancelPulseNotif()
@@ -399,6 +478,7 @@ class AlarmService : Service() {
         handler.removeCallbacks(pulseTask)
         handler.removeCallbacks(resumeTask)
         handler.removeCallbacks(expireTask)
+        handler.removeCallbacks(napTickTask)
         handler.removeCallbacks(napFinishTask)
     }
 
@@ -416,6 +496,8 @@ class AlarmService : Service() {
     override fun onDestroy() {
         sessionActive = false
         vibActive = false
+        countdownPaused = false
+        countdownRemainingMs = 0L
         clearTimers()
         vibrator?.cancel()
         cancelPulseNotif()
