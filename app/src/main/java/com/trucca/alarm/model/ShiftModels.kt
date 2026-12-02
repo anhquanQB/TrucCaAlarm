@@ -54,10 +54,6 @@ data class DaySchedule(
         ShiftType.AFTERNOON -> afternoonMembers
         ShiftType.NIGHT -> nightMembers
     }
-
-    fun hasCustomMembers(): Boolean {
-        return morningMembers.isNotBlank() || afternoonMembers.isNotBlank() || nightMembers.isNotBlank()
-    }
 }
 
 data class ShiftTimeConfig(
@@ -102,9 +98,7 @@ data class AppSettings(
     val napCountdownEndEpochMs: Long = 0L,
     val customAlarms: List<CustomAlarmItem> = emptyList(),
     val watchSyncEnabled: Boolean = true,
-    val watchAutoCallEnabled: Boolean = true,
-    val watchCallNumber: String = "0974844351",
-    val watchRepeatCount: Int = 6,
+    val watchAutoCallEnabled: Boolean = false,
     val shiftTimeConfig: ShiftTimeConfig = ShiftTimeConfig(),
     val kipMembers: Map<String, String> = mapOf(
         "A" to "Nguyễn Anh Quân, Trần Xuân An, Nguyễn Văn Tuấn",
@@ -129,11 +123,6 @@ data class AppSettings(
             if (members.isNotBlank()) merged[kip.uppercase()] = members
         }
         return merged
-    }
-
-    fun effectiveOtherRolesForMonthAndKip(ym: YearMonth, kip: String): List<RolePersonnelEntry> {
-        val normalizedKip = kip.trim().uppercase()
-        return monthlyOtherRolesByKip[monthKey(ym)]?.get(normalizedKip).orEmpty()
     }
 
     fun withKipForMonth(ym: YearMonth, kip: String): AppSettings {
@@ -182,6 +171,4 @@ data class UpcomingShiftInfo(
 
 object DefaultScheduleData {
     val ALL_KIPS = listOf("A", "B", "C", "D", "E")
-
-    fun initialSchedules(): List<DaySchedule> = emptyList()
 }
