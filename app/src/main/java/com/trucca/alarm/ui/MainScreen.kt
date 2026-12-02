@@ -80,6 +80,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -264,6 +266,7 @@ private fun TranslucentThemeClockIcon(
 @Composable
 private fun LiquidGlassCountdownActionIcon(
     action: CountdownControlAction,
+    contentDescription: String,
     active: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -291,6 +294,7 @@ private fun LiquidGlassCountdownActionIcon(
                 color = tint.copy(alpha = if (active) 0.85f else 0.45f),
                 shape = shape
             )
+            .semantics { this.contentDescription = contentDescription }
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
