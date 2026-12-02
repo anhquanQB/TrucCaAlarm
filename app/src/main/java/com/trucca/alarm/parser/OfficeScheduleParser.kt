@@ -5,6 +5,7 @@ import android.net.Uri
 import android.util.Xml
 import com.trucca.alarm.model.DaySchedule
 import com.trucca.alarm.model.DefaultScheduleData
+import com.trucca.alarm.model.RolePersonnelEntry
 import org.xmlpull.v1.XmlPullParser
 import java.io.BufferedReader
 import java.io.ByteArrayInputStream
@@ -17,7 +18,8 @@ import java.util.zip.ZipInputStream
 data class ParseResult(
     val schedules: List<DaySchedule>,
     val summary: String,
-    val kipMembers: Map<String, String> = emptyMap()
+    val kipMembers: Map<String, String> = emptyMap(),
+    val otherRolesByKip: Map<String, List<RolePersonnelEntry>> = emptyMap()
 )
 
 object OfficeScheduleParser {
@@ -42,7 +44,7 @@ object OfficeScheduleParser {
                     val bytes = stream.readBytes()
                     if (bytes.size > 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()) {
                         val xlsxTry = parseXlsx(ByteArrayInputStream(bytes), targetYear, targetMonth)
-                        if (xlsxTry.schedules.isNotEmpty() || xlsxTry.kipMembers.isNotEmpty()) xlsxTry
+                        if (xlsxTry.schedules.isNotEmpty() || xlsxTry.kipMembers.isNotEmpty() || xlsxTry.otherRolesByKip.isNotEmpty()) xlsxTry
                         else parseDocx(ByteArrayInputStream(bytes), targetYear, targetMonth)
                     } else {
                         parseCsv(ByteArrayInputStream(bytes), targetYear, targetMonth)
@@ -60,6 +62,7 @@ object OfficeScheduleParser {
         if (rows.isEmpty()) return ParseResult(emptyList(), "Không tìm thấy bảng dữ liệu.")
 
         val extractedMembers = extractKipMembersFromRows(rows)
+        val extractedOtherRoles = extractOtherRolesFromRows(rows)
 
         var dayRow: List<String>? = null
         var morningRow: List<String>? = null
@@ -81,12 +84,12 @@ object OfficeScheduleParser {
 
         val availableShiftRows = listOfNotNull(morningRow, afternoonRow, nightRow)
         if (availableShiftRows.isEmpty()) {
-            val msg = if (extractedMembers.isNotEmpty()) {
+            val msg = if (extractedMembers.isNotEmpty() || extractedOtherRoles.isNotEmpty()) {
                 "Đã đọc được nhân sự ${extractedMembers.size} kíp nhưng chưa tìm thấy hàng 'Sáng', 'Chiều', 'Đêm'."
             } else {
                 "Chưa tìm thấy hàng 'Sáng', 'Chiều', 'Đêm' trong tệp."
             }
-            return ParseResult(emptyList(), msg, extractedMembers)
+            return ParseResult(emptyList(), msg, extractedMembers, extractedOtherRoles)
         }
 
         val ym = YearMonth.of(targetYear, targetMonth)
@@ -141,7 +144,8 @@ object OfficeScheduleParser {
         return ParseResult(
             schedules = result,
             summary = "Đã đọc được ${result.size} ngày trực cho tháng %02d/%04d.$crewSuffix".format(targetMonth, targetYear),
-            kipMembers = extractedMembers
+            kipMembers = extractedMembers,
+            otherRolesByKip = extractedOtherRoles
         )
     }
 
@@ -150,8 +154,8 @@ object OfficeScheduleParser {
         val rows = mutableListOf<List<String>>()
         val kipLineCandidates = mutableListOf<List<String>>()
         val ocrMembers = extractKipMembersFromLines(lines)
+        val ocrOtherRoles = extractOtherRolesFromLines(lines)
 
-        // Hỗ trợ ảnh chụp màn hình có hàng "Ngày 1 2 3..." hoặc từng dòng/khối bị ngắt
         var detectedDayHeader: List<String>? = null
         for (line in lines) {
             val lower = line.lowercase()
@@ -189,6 +193,7 @@ object OfficeScheduleParser {
 
         val baseResult = parseRowsMatrix(finalRows, targetYear, targetMonth)
         val mergedMembers = if (ocrMembers.isNotEmpty()) ocrMembers else baseResult.kipMembers
+        val mergedOtherRoles = if (ocrOtherRoles.isNotEmpty()) ocrOtherRoles else baseResult.otherRolesByKip
         val enrichedSchedules = if (mergedMembers.isNotEmpty()) {
             baseResult.schedules.map { s ->
                 s.copy(
@@ -210,8 +215,16 @@ object OfficeScheduleParser {
         return baseResult.copy(
             schedules = enrichedSchedules,
             summary = baseResult.summary + suffix,
-            kipMembers = mergedMembers
+            kipMembers = mergedMembers,
+            otherRolesByKip = mergedOtherRoles
         )
+    }
+
+    private fun isMainCiRole(text: String): Boolean {
+        val lower = text.lowercase()
+        return lower.contains("tc tđđk") ||
+            lower.contains("trực chính tự động điều khiển") ||
+            Regex("\\btđđk\\b").containsMatchIn(lower)
     }
 
     private fun extractKipMembersFromRows(rows: List<List<String>>): Map<String, String> {
@@ -223,36 +236,23 @@ object OfficeScheduleParser {
             val cleaned = row.map { it.trim() }
             if (cleaned.all { it.isEmpty() }) continue
 
-            val detectedCols = mutableMapOf<Int, String>()
-            cleaned.forEachIndexed { idx, cell ->
-                val upper = cell.uppercase().replace("KÍP", "").replace("KIP", "").trim()
-                if (upper in DefaultScheduleData.ALL_KIPS) {
-                    detectedCols[idx] = upper
-                }
-            }
+            val detectedCols = detectKipHeaderCols(cleaned)
             if (detectedCols.size >= 2) {
                 kipColMap = detectedCols
                 continue
             }
 
             if (kipColMap.isEmpty()) continue
-            val rowText = cleaned.joinToString(" ").lowercase()
-            val isPriorityRole = rowText.contains("tc tđđk") ||
-                rowText.contains("trực chính tự động điều khiển") ||
-                rowText.contains("tđđk")
+            val rowText = cleaned.joinToString(" ")
+            val isPriorityRole = isMainCiRole(rowText)
 
             kipColMap.forEach { (colIdx, kip) ->
-                val rawCell = cleaned.getOrNull(colIdx)?.trim().orEmpty()
-                if (rawCell.isNotBlank() && rawCell != "-") {
-                    val splitNames = rawCell.split("\n", ";", ",")
-                        .map { it.trim() }
-                        .filter { it.isNotBlank() }
-                    if (splitNames.isNotEmpty()) {
-                        val targetBucket = if (isPriorityRole) priorityCrew else fallbackCrew
-                        val list = targetBucket.getOrPut(kip) { mutableListOf() }
-                        splitNames.forEach { name ->
-                            if (name !in list) list.add(name)
-                        }
+                val splitNames = splitPersonNames(cleaned.getOrNull(colIdx).orEmpty())
+                if (splitNames.isNotEmpty()) {
+                    val targetBucket = if (isPriorityRole) priorityCrew else fallbackCrew
+                    val list = targetBucket.getOrPut(kip) { mutableListOf() }
+                    splitNames.forEach { name ->
+                        if (name !in list) list.add(name)
                     }
                 }
             }
@@ -269,12 +269,64 @@ object OfficeScheduleParser {
         return result
     }
 
+    private fun extractOtherRolesFromRows(rows: List<List<String>>): Map<String, List<RolePersonnelEntry>> {
+        var kipColMap: Map<Int, String> = emptyMap()
+        val collectedByKip = linkedMapOf<String, MutableList<RolePersonnelEntry>>()
+
+        for (row in rows) {
+            val cleaned = row.map { it.trim() }
+            if (cleaned.all { it.isEmpty() }) continue
+
+            val detectedCols = detectKipHeaderCols(cleaned)
+            if (detectedCols.size >= 2) {
+                kipColMap = detectedCols
+                continue
+            }
+
+            if (kipColMap.isEmpty()) continue
+            val rowText = cleaned.joinToString(" ")
+            if (isMainCiRole(rowText)) continue
+
+            val firstKipCol = kipColMap.keys.minOrNull() ?: 1
+            val roleCandidate = cleaned.take(firstKipCol)
+                .map { it.replace(Regex("\\s+"), " ").trim() }
+                .filter { cell ->
+                    cell.isNotBlank() &&
+                        cell != "-" &&
+                        !cell.matches(Regex("^\\d{1,3}$")) &&
+                        !cell.lowercase().startsWith("chức danh") &&
+                        !cell.lowercase().startsWith("stt")
+                }
+                .joinToString(" ")
+                .trim()
+
+            kipColMap.forEach { (colIdx, kip) ->
+                val names = splitPersonNames(cleaned.getOrNull(colIdx).orEmpty())
+                if (names.isNotEmpty()) {
+                    val title = roleCandidate.ifBlank { "Chức danh khác" }
+                    val list = collectedByKip.getOrPut(kip) { mutableListOf() }
+                    val existingIdx = list.indexOfFirst { it.roleTitle.equals(title, ignoreCase = true) }
+                    val formattedNames = names.joinToString(", ")
+                    if (existingIdx >= 0) {
+                        val prev = list[existingIdx]
+                        val merged = (splitPersonNames(prev.membersText) + names).distinct().joinToString(", ")
+                        list[existingIdx] = prev.copy(membersText = merged)
+                    } else {
+                        list.add(RolePersonnelEntry(roleTitle = title, membersText = formattedNames))
+                    }
+                }
+            }
+        }
+
+        return collectedByKip.mapValues { (_, list) -> list.toList() }
+    }
+
     private fun extractKipMembersFromLines(lines: List<String>): Map<String, String> {
         val result = linkedMapOf<String, String>()
         var currentRoleIsPriority = false
         for (line in lines) {
             val lower = line.lowercase()
-            if (lower.contains("tc tđđk") || lower.contains("trực chính tự động điều khiển")) {
+            if (isMainCiRole(line)) {
                 currentRoleIsPriority = true
             } else if (lower.startsWith("phụ lục 2") || lower.startsWith("ngày") || lower.startsWith("sáng")) {
                 currentRoleIsPriority = false
@@ -283,13 +335,56 @@ object OfficeScheduleParser {
             val match = Regex("(?i)^k[íi]p\\s*([A-E])\\s*[:\\-–]\\s*(.+)$").find(line)
             if (match != null) {
                 val kip = match.groupValues[1].uppercase()
-                val names = match.groupValues[2].trim()
+                val names = splitPersonNames(match.groupValues[2]).joinToString(", ")
                 if (names.isNotBlank() && (currentRoleIsPriority || kip !in result)) {
                     result[kip] = names
                 }
             }
         }
         return result
+    }
+
+    private fun extractOtherRolesFromLines(lines: List<String>): Map<String, List<RolePersonnelEntry>> {
+        val result = linkedMapOf<String, MutableList<RolePersonnelEntry>>()
+        var activeRoleTitle = ""
+        for (line in lines) {
+            val lower = line.lowercase()
+            if (lower.startsWith("phụ lục 2") || lower.startsWith("ngày")) {
+                activeRoleTitle = ""
+                continue
+            }
+            val match = Regex("(?i)^k[íi]p\\s*([A-E])\\s*[:\\-–]\\s*(.+)$").find(line)
+            if (match != null) {
+                val kip = match.groupValues[1].uppercase()
+                val names = splitPersonNames(match.groupValues[2])
+                if (names.isNotEmpty() && activeRoleTitle.isNotBlank() && !isMainCiRole(activeRoleTitle)) {
+                    val list = result.getOrPut(kip) { mutableListOf() }
+                    list.add(RolePersonnelEntry(roleTitle = activeRoleTitle, membersText = names.joinToString(", ")))
+                }
+            } else if (!lower.startsWith("kíp ") && !lower.startsWith("kip ") && line.length in 3..80 && !isMainCiRole(line)) {
+                activeRoleTitle = line.replace(Regex("\\s+"), " ").trim()
+            }
+        }
+        return result.mapValues { (_, list) -> list.toList() }
+    }
+
+    private fun detectKipHeaderCols(row: List<String>): Map<Int, String> {
+        val detectedCols = mutableMapOf<Int, String>()
+        row.forEachIndexed { idx, cell ->
+            val upper = cell.uppercase().replace("KÍP", "").replace("KIP", "").trim()
+            if (upper in DefaultScheduleData.ALL_KIPS) {
+                detectedCols[idx] = upper
+            }
+        }
+        return detectedCols
+    }
+
+    private fun splitPersonNames(rawCell: String): List<String> {
+        val trimmed = rawCell.trim()
+        if (trimmed.isBlank() || trimmed == "-") return emptyList()
+        return trimmed.split("\n", ";", ",")
+            .map { it.replace(Regex("\\s+"), " ").trim() }
+            .filter { it.isNotBlank() && it != "-" }
     }
 
     private fun normalizeKip(raw: String?): String {
@@ -374,7 +469,7 @@ object OfficeScheduleParser {
         }
 
         val matrixResult = parseRowsMatrix(rows, targetYear, targetMonth)
-        if (matrixResult.schedules.isNotEmpty() || matrixResult.kipMembers.isNotEmpty()) {
+        if (matrixResult.schedules.isNotEmpty() || matrixResult.kipMembers.isNotEmpty() || matrixResult.otherRolesByKip.isNotEmpty()) {
             return matrixResult
         }
         return parseOcrText(paragraphLines.joinToString("\n"), targetYear, targetMonth)
@@ -409,7 +504,7 @@ object OfficeScheduleParser {
         }
 
         val combinedResult = parseRowsMatrix(allRows, targetYear, targetMonth)
-        if (combinedResult.schedules.isNotEmpty() || combinedResult.kipMembers.isNotEmpty()) {
+        if (combinedResult.schedules.isNotEmpty() || combinedResult.kipMembers.isNotEmpty() || combinedResult.otherRolesByKip.isNotEmpty()) {
             return combinedResult
         }
         return ParseResult(emptyList(), "Không tìm thấy bảng có hàng Sáng/Chiều/Đêm trong file Excel.")
