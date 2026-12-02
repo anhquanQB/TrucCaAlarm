@@ -146,19 +146,22 @@ fun LiquidGlassBackdrop(
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    colors = listOf(Color(0xFF131D31), Color(0xFF0A101D), Color(0xFF0E1729))
+                    0.0f to p.reflectionPrimary.copy(alpha = 0.24f),
+                    0.10f to Color(0xFF131D31),
+                    0.52f to Color(0xFF0A101D),
+                    1.0f to Color(0xFF0E1729)
                 )
             )
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(p.reflectionPrimary.copy(alpha = 0.34f), Color.Transparent),
-                    center = Offset(size.width * 0.18f, size.height * 0.14f),
-                    radius = size.width * 0.65f
+                    colors = listOf(p.reflectionPrimary.copy(alpha = 0.36f), Color.Transparent),
+                    center = Offset(size.width * 0.20f, size.height * 0.08f),
+                    radius = size.width * 0.72f
                 ),
-                center = Offset(size.width * 0.18f, size.height * 0.14f),
-                radius = size.width * 0.65f
+                center = Offset(size.width * 0.20f, size.height * 0.08f),
+                radius = size.width * 0.72f
             )
             drawCircle(
                 brush = Brush.radialGradient(
