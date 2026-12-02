@@ -8,6 +8,7 @@ import android.os.Build
 import androidx.core.content.ContextCompat
 import com.trucca.alarm.MainActivity
 import com.trucca.alarm.data.ScheduleRepository
+import com.trucca.alarm.model.CustomAlarmItem
 import com.trucca.alarm.model.LunarCalendarUtil
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -15,6 +16,72 @@ import java.time.LocalTime
 import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+
+/**
+ * Điều phối thống nhất luồng báo thức & đẩy rung đồng hồ thông minh (OOP).
+ * Mọi loại báo thức (ca trực, đếm ngược, báo thức tự do, thử rung) đều đi qua cùng một chuẩn kích hoạt.
+ */
+interface AlarmTriggerCoordinator {
+    fun triggerNow(context: Context, title: String, detail: String)
+    fun startCountdownSeconds(context: Context, totalSeconds: Long, durationLabel: String)
+    fun pauseCountdown(context: Context, remainingSeconds: Long)
+    fun resumeCountdown(context: Context)
+    fun stopCountdown(context: Context)
+}
+
+object UnifiedAlarmCoordinator : AlarmTriggerCoordinator {
+    override fun triggerNow(context: Context, title: String, detail: String) {
+        val intent = Intent(context, AlarmService::class.java).apply {
+            action = AlarmService.ACTION_START_1H
+            putExtra(AlarmService.EXTRA_TITLE, title)
+            putExtra(AlarmService.EXTRA_DETAIL, detail)
+        }
+        startServiceSafely(context, intent)
+    }
+
+    override fun startCountdownSeconds(context: Context, totalSeconds: Long, durationLabel: String) {
+        val safeSec = totalSeconds.coerceIn(1L, 24L * 3600L)
+        val intent = Intent(context, AlarmService::class.java).apply {
+            action = AlarmService.ACTION_START_NAP_TIMER
+            putExtra(AlarmService.EXTRA_NAP_SECONDS, safeSec)
+            putExtra(AlarmService.EXTRA_NAP_LABEL, durationLabel)
+        }
+        startServiceSafely(context, intent)
+    }
+
+    override fun pauseCountdown(context: Context, remainingSeconds: Long) {
+        val intent = Intent(context, AlarmService::class.java).apply {
+            action = AlarmService.ACTION_PAUSE_NAP_TIMER
+            putExtra(AlarmService.EXTRA_NAP_SECONDS, remainingSeconds.coerceAtLeast(0L))
+        }
+        startServiceSafely(context, intent)
+    }
+
+    override fun resumeCountdown(context: Context) {
+        val intent = Intent(context, AlarmService::class.java).apply {
+            action = AlarmService.ACTION_RESUME_NAP_TIMER
+        }
+        startServiceSafely(context, intent)
+    }
+
+    override fun stopCountdown(context: Context) {
+        val intent = Intent(context, AlarmService::class.java).apply {
+            action = AlarmService.ACTION_STOP_NAP_TIMER
+        }
+        startServiceSafely(context, intent)
+    }
+
+    private fun startServiceSafely(context: Context, intent: Intent) {
+        try {
+            ContextCompat.startForegroundService(context, intent)
+        } catch (_: Exception) {
+            try {
+                context.startService(intent)
+            } catch (_: Exception) {
+            }
+        }
+    }
+}
 
 object ShiftAlarmScheduler {
 
@@ -38,28 +105,58 @@ object ShiftAlarmScheduler {
 
     fun startNapCountdown(context: Context, minutes: Int) {
         val safeMin = minutes.coerceIn(1, 180)
-        val intent = Intent(context, AlarmService::class.java).apply {
-            action = AlarmService.ACTION_START_NAP_TIMER
-            putExtra(AlarmService.EXTRA_NAP_MINUTES, safeMin)
-        }
-        try {
-            ContextCompat.startForegroundService(context, intent)
-        } catch (_: Exception) {
-            context.startService(intent)
-        }
+        val label = formatHms(safeMin * 60L)
+        UnifiedAlarmCoordinator.startCountdownSeconds(context, safeMin * 60L, label)
     }
 
-    fun cancelNapCountdown(context: Context) {
+    fun startNapCountdownHms(context: Context, hours: Int, minutes: Int, seconds: Int) {
+        val h = hours.coerceIn(0, 23)
+        val m = minutes.coerceIn(0, 59)
+        val s = seconds.coerceIn(0, 59)
+        val totalSec = (h * 3600L + m * 60L + s).coerceAtLeast(1L)
+        UnifiedAlarmCoordinator.startCountdownSeconds(context, totalSec, formatHms(totalSec))
+    }
+
+    fun pauseNapCountdown(context: Context, remainingSeconds: Long) {
+        UnifiedAlarmCoordinator.pauseCountdown(context, remainingSeconds)
+    }
+
+    fun resumeNapCountdown(context: Context) {
+        UnifiedAlarmCoordinator.resumeCountdown(context)
+    }
+
+    fun stopNapCountdown(context: Context) {
         val repo = ScheduleRepository(context)
         val current = repo.getSettings()
         repo.saveSettings(current.copy(napCountdownEndEpochMs = 0L))
+        UnifiedAlarmCoordinator.stopCountdown(context)
+    }
+
+    fun cancelNapCountdown(context: Context) {
+        stopNapCountdown(context)
+    }
+
+    fun formatHms(totalSeconds: Long): String {
+        val sec = totalSeconds.coerceAtLeast(0L)
+        val h = sec / 3600L
+        val m = (sec % 3600L) / 60L
+        val s = sec % 60L
+        return "%02d:%02d:%02d".format(h, m, s)
+    }
+
+    fun buildCustomAlarmDetail(item: CustomAlarmItem): String {
+        val trimmed = item.label.trim()
+        return if (trimmed.isNotEmpty()) {
+            "ĐÃ ĐẾN GIỜ: $trimmed"
+        } else {
+            "ĐÃ ĐẾN GIỜ"
+        }
     }
 
     fun rescheduleAll(context: Context): Int {
         cancelAll(context)
         val repo = ScheduleRepository(context)
         val settings = repo.getSettings()
-        if (!settings.alarmEnabled) return 0
 
         val now = LocalDateTime.now()
         val activeKip = settings.effectiveKipForMonth(YearMonth.from(now))
@@ -68,7 +165,6 @@ object ShiftAlarmScheduler {
 
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val dateFmt = DateTimeFormatter.ofPattern("dd/MM")
-        val timeFmt = DateTimeFormatter.ofPattern("HH:mm")
 
         upcoming.forEach { shift ->
             if (scheduledCount < MAX_SCHEDULED_ALARMS && shift.alarmDateTime.isAfter(now)) {
@@ -80,7 +176,7 @@ object ShiftAlarmScheduler {
                 val range = settings.shiftTimeConfig.formattedRange(shift.shiftType)
                 val title = "Báo thức"
                 val lunarTag = LunarCalendarUtil.fromSolar(shift.shiftDate).compactTag()
-                val detail = "${shift.shiftType.displayName} • $range • ${shift.shiftDate.format(dateFmt)}$lunarTag"
+                val detail = "${shift.shiftType.displayName} •$range • ${shift.shiftDate.format(dateFmt)}$lunarTag"
 
                 scheduleExact(
                     context = context,
@@ -94,7 +190,6 @@ object ShiftAlarmScheduler {
             }
         }
 
-        // Lên lịch cho các báo thức tự do đang bật
         val today = now.toLocalDate()
         settings.customAlarms.filter { it.enabled }.forEach { item ->
             if (scheduledCount >= MAX_SCHEDULED_ALARMS) return@forEach
@@ -114,8 +209,7 @@ object ShiftAlarmScheduler {
                     .atZone(ZoneId.systemDefault())
                     .toInstant()
                     .toEpochMilli()
-                val labelPart = if (item.label.isNotBlank()) item.label else "Báo thức"
-                val detail = "$labelPart • ${candidateDt.format(timeFmt)} • ${candidateDt.toLocalDate().format(dateFmt)}"
+                val detail = buildCustomAlarmDetail(item)
                 scheduleExact(
                     context = context,
                     alarmManager = alarmManager,
@@ -142,7 +236,7 @@ object ShiftAlarmScheduler {
         val detail = if (nextShift != null) {
             val range = settings.shiftTimeConfig.formattedRange(nextShift.shiftType)
             val lunarTag = LunarCalendarUtil.fromSolar(nextShift.shiftDate).compactTag()
-            "${nextShift.shiftType.displayName} • $range • ${nextShift.shiftDate.format(dateFmt)}$lunarTag"
+            "${nextShift.shiftType.displayName} •$range • ${nextShift.shiftDate.format(dateFmt)}$lunarTag"
         } else {
             "07:00 – 15:00"
         }
