@@ -93,7 +93,6 @@ import com.trucca.alarm.model.ShiftSwapEngine
 import com.trucca.alarm.model.ShiftType
 import com.trucca.alarm.model.SwapStep
 import com.trucca.alarm.model.UpcomingShiftInfo
-import com.trucca.alarm.parser.OfficeScheduleParser
 import com.trucca.alarm.ui.theme.GlassPanel
 import com.trucca.alarm.ui.theme.LiquidGlassBackdrop
 import com.trucca.alarm.ui.theme.LocalGlassPalette
@@ -109,8 +108,42 @@ import java.util.UUID
 
 private val UNIFORM_EDGE_FADE = 16.dp
 
-private fun cleanNames(raw: String): String =
-    OfficeScheduleParser.normalizeMemberNamesString(raw)
+private val VI_UPPER_CHARS = setOf(
+    'A', 'Ă', 'Â', 'B', 'C', 'D', 'Đ', 'E', 'Ê', 'G', 'H', 'I', 'K', 'L', 'M', 'N', 'O', 'Ô', 'Ơ', 'P', 'Q', 'R', 'S', 'T', 'U', 'Ư', 'V', 'X', 'Y',
+    'Á', 'À', 'Ả', 'Ã', 'Ạ', 'Ắ', 'Ằ', 'Ẳ', 'Ẵ', 'Ặ', 'Ấ', 'Ầ', 'Ẩ', 'Ẫ', 'Ậ',
+    'É', 'È', 'Ẻ', 'Ẽ', 'Ẹ', 'Ế', 'Ề', 'Ể', 'Ễ', 'Ệ',
+    'Í', 'Ì', 'Ỉ', 'Ĩ', 'Ị',
+    'Ó', 'Ò', 'Ỏ', 'Õ', 'Ọ', 'Ố', 'Ồ', 'Ổ', 'Ỗ', 'Ộ', 'Ớ', 'Ờ', 'Ở', 'Ỡ', 'Ợ',
+    'Ú', 'Ù', 'Ủ', 'Ũ', 'Ụ', 'Ứ', 'Ừ', 'Ử', 'Ữ', 'Ự',
+    'Ý', 'Ỳ', 'Ỷ', 'Ỹ', 'Ỵ'
+)
+
+private fun cleanNames(raw: String): String {
+    if (raw.isBlank()) return ""
+    val step1 = raw.replace("\r\n", "\n").replace("\r", "\n").replace(";", "\n")
+    val step2 = buildString {
+        for (i in step1.indices) {
+            val ch = step1[i]
+            if (i > 0) {
+                val prev = step1[i - 1]
+                val next = step1.getOrNull(i + 1)
+                val skipSplit = prev == '(' || ch == '(' || ch == ')' || prev == '.' || ch == '.' || next == '.'
+                if (!skipSplit && prev.isLowerCase() && ch in VI_UPPER_CHARS) {
+                    append('\n')
+                }
+            }
+            append(ch)
+        }
+    }
+    val items = step2.split("\n", ",")
+        .map { it.trim().replace(Regex("\\s+"), " ") }
+        .filter { it.isNotBlank() && it != "-" }
+    val unique = mutableListOf<String>()
+    for (item in items) {
+        if (item !in unique) unique.add(item)
+    }
+    return unique.joinToString(", ")
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
