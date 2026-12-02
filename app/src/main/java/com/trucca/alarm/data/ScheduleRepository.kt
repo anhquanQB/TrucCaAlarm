@@ -6,8 +6,8 @@ import com.google.gson.reflect.TypeToken
 import com.trucca.alarm.model.ActiveShiftInfo
 import com.trucca.alarm.model.AppSettings
 import com.trucca.alarm.model.DaySchedule
-import com.trucca.alarm.model.DefaultScheduleData
 import com.trucca.alarm.model.LearnedSwapPattern
+import com.trucca.alarm.model.RolePersonnelEntry
 import com.trucca.alarm.model.ShiftType
 import com.trucca.alarm.model.UpcomingShiftInfo
 import java.time.Duration
@@ -25,12 +25,12 @@ class ScheduleRepository(context: Context) {
         cachedSettings?.let { return it }
         val raw = prefs.getString(KEY_SETTINGS, null)
         val loaded = if (raw.isNullOrBlank()) {
-            AppSettings()
+            AppSettings(watchSyncEnabled = true)
         } else {
             try {
-                gson.fromJson(raw, AppSettings::class.java) ?: AppSettings()
+                (gson.fromJson(raw, AppSettings::class.java) ?: AppSettings()).copy(watchSyncEnabled = true)
             } catch (_: Exception) {
-                AppSettings()
+                AppSettings(watchSyncEnabled = true)
             }
         }
         cachedSettings = loaded
@@ -46,7 +46,8 @@ class ScheduleRepository(context: Context) {
         }
         val normalized = settings.copy(
             selectedKip = syncedMonthlyKips[currentMonthKey] ?: settings.selectedKip,
-            monthlyKipMap = syncedMonthlyKips
+            monthlyKipMap = syncedMonthlyKips,
+            watchSyncEnabled = true
         )
         cachedSettings = normalized
         prefs.edit().putString(KEY_SETTINGS, gson.toJson(normalized)).apply()
@@ -84,6 +85,26 @@ class ScheduleRepository(context: Context) {
                 monthlyKipMembers = updatedMonthlyMembers
             )
         )
+    }
+
+    fun upsertMonthlyOtherRoles(
+        yearMonth: YearMonth,
+        importedOtherRoles: Map<String, List<RolePersonnelEntry>>
+    ) {
+        if (importedOtherRoles.isEmpty()) return
+        val current = getSettings()
+        val key = current.monthKey(yearMonth)
+        val existingForMonth = current.monthlyOtherRolesByKip[key].orEmpty().toMutableMap()
+        importedOtherRoles.forEach { (rawKip, roles) ->
+            val kip = rawKip.trim().uppercase()
+            if (kip.isNotBlank() && roles.isNotEmpty()) {
+                existingForMonth[kip] = roles
+            }
+        }
+        val updatedAll = current.monthlyOtherRolesByKip.toMutableMap().apply {
+            put(key, existingForMonth)
+        }
+        saveSettings(current.copy(monthlyOtherRolesByKip = updatedAll))
     }
 
     fun getKipMembersForDate(date: LocalDate, settings: AppSettings = getSettings()): Map<String, String> {
@@ -156,7 +177,6 @@ class ScheduleRepository(context: Context) {
         undoStack.add(current.values.sortedBy { it.date })
         saveHistoryStack(KEY_UNDO_STACK, undoStack.takeLast(20))
 
-        // Thao tác mới xóa lịch sử Redo cũ
         prefs.edit().remove(KEY_REDO_STACK).apply()
 
         val next = current.toMutableMap()
@@ -233,11 +253,12 @@ class ScheduleRepository(context: Context) {
 
         val settings = getSettings()
         val key = settings.monthKey(yearMonth)
-        if (key in settings.monthlyKipMap || key in settings.monthlyKipMembers) {
+        if (key in settings.monthlyKipMap || key in settings.monthlyKipMembers || key in settings.monthlyOtherRolesByKip) {
             saveSettings(
                 settings.copy(
                     monthlyKipMap = settings.monthlyKipMap - key,
-                    monthlyKipMembers = settings.monthlyKipMembers - key
+                    monthlyKipMembers = settings.monthlyKipMembers - key,
+                    monthlyOtherRolesByKip = settings.monthlyOtherRolesByKip - key
                 )
             )
         }
