@@ -128,8 +128,8 @@ private val VI_UPPER_CHARS = setOf(
     'Ý', 'Ỳ', 'Ỷ', 'Ỹ', 'Ỵ'
 )
 
-private fun cleanNames(raw: String): String {
-    if (raw.isBlank()) return ""
+private fun parsePersonEntries(raw: String): List<String> {
+    if (raw.isBlank()) return emptyList()
     val step1 = raw.replace("\r\n", "\n").replace("\r", "\n").replace(";", "\n")
     val step2 = buildString {
         for (i in step1.indices) {
@@ -152,20 +152,22 @@ private fun cleanNames(raw: String): String {
     for (item in items) {
         if (item !in unique) unique.add(item)
     }
-    return unique.joinToString(", ")
+    return unique
 }
 
-private enum class AlarmDispatchKind {
-    SHIFT_ALARM,
-    COUNTDOWN_FINISHED,
-    FREE_ALARM
+private fun cleanNames(raw: String): String = parsePersonEntries(raw).joinToString(", ")
+
+private fun formatNamesNewlineAfterComma(raw: String): String {
+    val entries = parsePersonEntries(raw)
+    if (entries.isEmpty()) return ""
+    return entries.mapIndexed { index, name ->
+        if (index < entries.lastIndex) "$name," else name
+    }.joinToString("\n")
 }
 
 private data class AlarmNotificationPayload(
-    val kind: AlarmDispatchKind,
     val title: String,
-    val message: String,
-    val durationSeconds: Long = 0L
+    val message: String
 )
 
 private object AlarmDispatchCoordinator {
@@ -180,24 +182,8 @@ private object AlarmDispatchCoordinator {
             "%02d:%02d".format(m, s)
         }
         return AlarmNotificationPayload(
-            kind = AlarmDispatchKind.COUNTDOWN_FINISHED,
             title = "Đếm ngược",
-            message = "HẾT GIỜ RỒI !!! ($durationFormatted)",
-            durationSeconds = safeSec
-        )
-    }
-
-    fun buildFreeAlarmPayload(label: String): AlarmNotificationPayload {
-        val trimmed = label.trim()
-        val body = if (trimmed.isNotBlank()) {
-            "ĐÃ ĐẾN GIỜ: $trimmed"
-        } else {
-            "ĐÃ ĐẾN GIỜ BÁO THỨC TỰ DO"
-        }
-        return AlarmNotificationPayload(
-            kind = AlarmDispatchKind.FREE_ALARM,
-            title = "Báo thức tự do",
-            message = body
+            message = "HẾT GIỜ RỒI !!! ($durationFormatted)"
         )
     }
 
@@ -412,14 +398,28 @@ fun MainScreen(
     val palette = LocalGlassPalette.current
     val topBlendBrush = Brush.verticalGradient(
         colors = listOf(
-            palette.reflectionPrimary.copy(alpha = 0.22f),
+            palette.heroStart.copy(alpha = 0.42f),
+            palette.reflectionPrimary.copy(alpha = 0.24f),
             palette.reflectionSecondary.copy(alpha = 0.08f),
             Color.Transparent
+        )
+    )
+    val screenHarmonyBrush = Brush.verticalGradient(
+        colors = listOf(
+            Color.Transparent,
+            palette.reflectionPrimary.copy(alpha = 0.06f),
+            palette.reflectionSecondary.copy(alpha = 0.14f),
+            palette.heroEnd.copy(alpha = 0.26f)
         )
     )
 
     LiquidGlassBackdrop {
         WeatherAtmosphereOverlay(weather = weatherInfo)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(screenHarmonyBrush)
+        )
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -1032,11 +1032,11 @@ private fun ActiveShiftHeroCard(
                 )
                 Spacer(modifier = Modifier.height(12.dp))
                 Text(
-                    text = cleanNames(activeShift.membersText)
+                    text = formatNamesNewlineAfterComma(activeShift.membersText)
                         .ifBlank { "Chưa cập nhật nhân sự Kíp ${activeShift.kip}" },
                     color = Color.White.copy(alpha = 0.95f),
                     fontSize = 15.sp,
-                    lineHeight = 21.sp
+                    lineHeight = 22.sp
                 )
             }
         } else {
@@ -1454,6 +1454,11 @@ private fun CalendarTab(
             onSave = { updated ->
                 onDayEdited(updated)
                 editingDay = null
+            },
+            onSaveOtherRoles = { kip, updatedRoles ->
+                repo.saveMonthOtherRolesForKip(dayYm, kip, updatedRoles)
+                schedulesVersion++
+                onSchedulesUpdated()
             }
         )
     }
@@ -1565,13 +1570,29 @@ private fun ShiftZoneCard(
 }
 
 @Composable
-private fun OtherRolesDialog(
+private fun EditableOtherRolesDialog(
     kip: String,
-    roles: List<RolePersonnelEntry>,
-    onDismiss: () -> Unit
+    initialRoles: List<RolePersonnelEntry>,
+    onDismiss: () -> Unit,
+    onSaveRoles: (List<RolePersonnelEntry>) -> Unit
 ) {
     val p = LocalGlassPalette.current
     val cleanKip = kip.trim().uppercase()
+    var editableEntries by remember(cleanKip, initialRoles) {
+        mutableStateOf(
+            if (initialRoles.isNotEmpty()) {
+                initialRoles.map {
+                    RolePersonnelEntry(
+                        roleTitle = it.roleTitle,
+                        membersText = formatNamesNewlineAfterComma(it.membersText)
+                    )
+                }
+            } else {
+                listOf(RolePersonnelEntry(roleTitle = "", membersText = ""))
+            }
+        )
+    }
+
     BouncyGlassDialog(onDismissRequest = onDismiss) {
         val scroll = rememberScrollState()
         Column(
@@ -1585,47 +1606,109 @@ private fun OtherRolesDialog(
                 .verticalScroll(scroll),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(
-                text = "Nhân sự khác • Kíp $cleanKip",
-                color = p.softWhite,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold
-            )
-            if (roles.isEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Text(
-                    text = "Chưa có dữ liệu chức danh khác cho Kíp $cleanKip từ file đã nhập.",
-                    color = p.mutedText,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp
+                    text = "Nhân sự khác • Kíp $cleanKip",
+                    color = p.softWhite,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold
                 )
-            } else {
-                roles.forEach { entry ->
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color.White.copy(alpha = 0.08f))
-                            .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(12.dp))
-                            .padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Text(
-                            text = entry.roleTitle,
-                            color = p.highlightYellow,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = cleanNames(entry.membersText),
-                            color = p.softWhite,
-                            fontSize = 13.sp,
-                            lineHeight = 18.sp
-                        )
-                    }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(p.accent.copy(alpha = 0.24f))
+                        .border(1.dp, p.accent.copy(alpha = 0.72f), RoundedCornerShape(10.dp))
+                        .clickable {
+                            editableEntries = editableEntries + RolePersonnelEntry(roleTitle = "", membersText = "")
+                        }
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = "+ Chức danh",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
+
+            editableEntries.forEachIndexed { idx, entry ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.White.copy(alpha = 0.08f))
+                        .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(12.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = entry.roleTitle,
+                            onValueChange = { updatedTitle ->
+                                editableEntries = editableEntries.mapIndexed { i, item ->
+                                    if (i == idx) item.copy(roleTitle = updatedTitle) else item
+                                }
+                            },
+                            label = { Text("Chức danh", maxLines = 1, fontSize = 11.sp) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(Color(0xFFEF4444).copy(alpha = 0.20f))
+                                .border(1.dp, Color(0xFFEF4444).copy(alpha = 0.6f), RoundedCornerShape(9.dp))
+                                .clickable {
+                                    val filtered = editableEntries.filterIndexed { i, _ -> i != idx }
+                                    editableEntries = filtered.ifEmpty {
+                                        listOf(RolePersonnelEntry(roleTitle = "", membersText = ""))
+                                    }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                        ) {
+                            Text("Xóa", color = Color(0xFFFCA5A5), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = entry.membersText,
+                        onValueChange = { updatedMembers ->
+                            editableEntries = editableEntries.mapIndexed { i, item ->
+                                if (i == idx) item.copy(membersText = updatedMembers) else item
+                            }
+                        },
+                        label = { Text("Nhân sự", maxLines = 1, fontSize = 11.sp) },
+                        minLines = 2,
+                        maxLines = 5,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
             DialogActionBar(
-                dismissLabel = "Đóng",
+                primaryLabel = "Lưu",
+                onPrimary = {
+                    val sanitized = editableEntries
+                        .map { item ->
+                            RolePersonnelEntry(
+                                roleTitle = item.roleTitle.trim().replace(Regex("\\s+"), " "),
+                                membersText = cleanNames(item.membersText)
+                            )
+                        }
+                        .filter { it.roleTitle.isNotBlank() || it.membersText.isNotBlank() }
+                    onSaveRoles(sanitized)
+                    onDismiss()
+                },
+                dismissLabel = "Hủy",
                 onDismiss = onDismiss
             )
         }
@@ -1643,59 +1726,53 @@ private fun ShiftAssignmentRow(
     onOpenOtherRoles: () -> Unit
 ) {
     val p = LocalGlassPalette.current
-    Row(
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.Top
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         OutlinedTextField(
-            value = kipValue,
+            value = "Kíp ${kipValue.trim().uppercase()}",
             onValueChange = { raw: String ->
-                val cleaned = raw.uppercase().filter { it.isLetter() }.take(1)
+                val stripped = raw.removePrefix("Kíp").removePrefix("KÍP").removePrefix("Kip").trim()
+                val cleaned = stripped.uppercase().filter { it.isLetter() }.take(1)
                 onKipChange(cleaned)
             },
             label = { Text(kipLabel, maxLines = 1, fontSize = 11.sp) },
             singleLine = true,
             textStyle = TextStyle(
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold
             ),
-            modifier = Modifier.width(86.dp)
+            modifier = Modifier.fillMaxWidth()
         )
 
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+        OutlinedTextField(
+            value = membersValue,
+            onValueChange = { updated: String -> onMembersChange(updated) },
+            label = { Text(membersLabel, maxLines = 1, fontSize = 11.sp) },
+            minLines = 2,
+            maxLines = 5,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End
         ) {
-            OutlinedTextField(
-                value = membersValue,
-                onValueChange = { updated: String -> onMembersChange(updated) },
-                label = { Text(membersLabel, maxLines = 1, fontSize = 11.sp) },
-                minLines = 2,
-                maxLines = 4,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(p.accent.copy(alpha = 0.22f))
+                    .border(1.dp, p.accent.copy(alpha = 0.72f), RoundedCornerShape(10.dp))
+                    .clickable(onClick = onOpenOtherRoles)
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(p.accent.copy(alpha = 0.22f))
-                        .border(1.dp, p.accent.copy(alpha = 0.72f), RoundedCornerShape(10.dp))
-                        .clickable(onClick = onOpenOtherRoles)
-                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                ) {
-                    Text(
-                        text = "Nhân Sự Khác",
-                        color = p.softWhite,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
-                }
+                Text(
+                    text = "Nhân Sự Khác",
+                    color = p.softWhite,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
             }
         }
     }
@@ -1709,27 +1786,28 @@ private fun EditDayDialog(
     onShowInfo: (String, String) -> Unit,
     onDismiss: () -> Unit,
     onOpenSwap: () -> Unit,
-    onSave: (DaySchedule) -> Unit
+    onSave: (DaySchedule) -> Unit,
+    onSaveOtherRoles: (String, List<RolePersonnelEntry>) -> Unit
 ) {
     fun defaultMembersFor(kip: String): String =
-        cleanNames(settings.kipMembers[kip.trim().uppercase()].orEmpty())
+        formatNamesNewlineAfterComma(settings.kipMembers[kip.trim().uppercase()].orEmpty())
 
     var morning by remember(day) { mutableStateOf(day.morningKip) }
     var afternoon by remember(day) { mutableStateOf(day.afternoonKip) }
     var night by remember(day) { mutableStateOf(day.nightKip) }
     var morningMembers by remember(day, settings.kipMembers) {
         mutableStateOf(
-            cleanNames(day.morningMembers.ifBlank { defaultMembersFor(day.morningKip) })
+            formatNamesNewlineAfterComma(day.morningMembers.ifBlank { defaultMembersFor(day.morningKip) })
         )
     }
     var afternoonMembers by remember(day, settings.kipMembers) {
         mutableStateOf(
-            cleanNames(day.afternoonMembers.ifBlank { defaultMembersFor(day.afternoonKip) })
+            formatNamesNewlineAfterComma(day.afternoonMembers.ifBlank { defaultMembersFor(day.afternoonKip) })
         )
     }
     var nightMembers by remember(day, settings.kipMembers) {
         mutableStateOf(
-            cleanNames(day.nightMembers.ifBlank { defaultMembersFor(day.nightKip) })
+            formatNamesNewlineAfterComma(day.nightMembers.ifBlank { defaultMembersFor(day.nightKip) })
         )
     }
     var activeOtherRolesKip by remember { mutableStateOf<String?>(null) }
@@ -1763,7 +1841,7 @@ private fun EditDayDialog(
                 Spacer(modifier = Modifier.width(8.dp))
                 InfoHintButton(
                     title = "Sửa ca",
-                    message = "Ô Kíp thu gọn cho 1 ký tự, ô nhân sự mở rộng và có nút Nhân Sự Khác ở góc dưới bên phải để xem các chức danh khác của Kíp đó.",
+                    message = "Chỉnh Kíp, nhân sự trực ca (mỗi người một dòng sau dấu phẩy) và bấm Nhân Sự Khác để xem hoặc nhập chức danh khác.",
                     onShowInfo = onShowInfo
                 )
             }
@@ -1781,7 +1859,7 @@ private fun EditDayDialog(
                             morningMembers = defaultMembersFor(newKip)
                         }
                     },
-                    kipLabel = "Kíp",
+                    kipLabel = "Kíp trực",
                     membersValue = morningMembers,
                     onMembersChange = { updated -> morningMembers = updated },
                     membersLabel = "Người đi ca",
@@ -1802,7 +1880,7 @@ private fun EditDayDialog(
                             afternoonMembers = defaultMembersFor(newKip)
                         }
                     },
-                    kipLabel = "Kíp",
+                    kipLabel = "Kíp trực",
                     membersValue = afternoonMembers,
                     onMembersChange = { updated -> afternoonMembers = updated },
                     membersLabel = "Người đi ca",
@@ -1823,7 +1901,7 @@ private fun EditDayDialog(
                             nightMembers = defaultMembersFor(newKip)
                         }
                     },
-                    kipLabel = "Kíp",
+                    kipLabel = "Kíp trực",
                     membersValue = nightMembers,
                     onMembersChange = { updated -> nightMembers = updated },
                     membersLabel = "Người đi ca",
@@ -1840,14 +1918,17 @@ private fun EditDayDialog(
                     val mMem = cleanNames(morningMembers)
                     val aMem = cleanNames(afternoonMembers)
                     val nMem = cleanNames(nightMembers)
+                    val mDef = cleanNames(settings.kipMembers[mKip.uppercase()].orEmpty())
+                    val aDef = cleanNames(settings.kipMembers[aKip.uppercase()].orEmpty())
+                    val nDef = cleanNames(settings.kipMembers[nKip.uppercase()].orEmpty())
                     onSave(
                         day.copy(
                             morningKip = mKip,
                             afternoonKip = aKip,
                             nightKip = nKip,
-                            morningMembers = if (mMem == defaultMembersFor(mKip)) "" else mMem,
-                            afternoonMembers = if (aMem == defaultMembersFor(aKip)) "" else aMem,
-                            nightMembers = if (nMem == defaultMembersFor(nKip)) "" else nMem
+                            morningMembers = if (mMem == mDef) "" else mMem,
+                            afternoonMembers = if (aMem == aDef) "" else aMem,
+                            nightMembers = if (nMem == nDef) "" else nMem
                         )
                     )
                 },
@@ -1861,10 +1942,11 @@ private fun EditDayDialog(
 
     activeOtherRolesKip?.let { targetKip ->
         val normalizedKip = targetKip.trim().uppercase()
-        OtherRolesDialog(
+        EditableOtherRolesDialog(
             kip = normalizedKip,
-            roles = otherRolesByKip[normalizedKip].orEmpty(),
-            onDismiss = { activeOtherRolesKip = null }
+            initialRoles = otherRolesByKip[normalizedKip].orEmpty(),
+            onDismiss = { activeOtherRolesKip = null },
+            onSaveRoles = { updatedRoles -> onSaveOtherRoles(normalizedKip, updatedRoles) }
         )
     }
 }
@@ -1908,11 +1990,33 @@ private fun ShiftSwapDialog(
         list
     }
 
-    var selectedIdx by remember {
-        val idx = myShiftOptions.indexOfFirst { !it.first.isBefore(initialDate) }.coerceAtLeast(0)
-        mutableIntStateOf(idx)
+    var wishDayInput by remember(initialDate) { mutableStateOf(initialDate.dayOfMonth.toString().padStart(2, '0')) }
+    var wishMonthInput by remember(initialDate) { mutableStateOf(initialDate.monthValue.toString().padStart(2, '0')) }
+    var wishYearInput by remember(initialDate) { mutableStateOf(initialDate.year.toString()) }
+    var wishShiftType by remember(initialDate, allSchedules, myKip) {
+        val matched = myShiftOptions.firstOrNull { it.first == initialDate }?.second
+            ?: myShiftOptions.firstOrNull { !it.first.isBefore(initialDate) }?.second
+            ?: ShiftType.MORNING
+        mutableStateOf(matched)
     }
-    val selectedTarget = myShiftOptions.getOrNull(selectedIdx)
+
+    val resolvedWishDate = remember(wishDayInput, wishMonthInput, wishYearInput, initialDate) {
+        val y = (wishYearInput.toIntOrNull() ?: initialDate.year).coerceIn(2020, 2099)
+        val m = (wishMonthInput.toIntOrNull() ?: initialDate.monthValue).coerceIn(1, 12)
+        val maxD = YearMonth.of(y, m).lengthOfMonth()
+        val d = (wishDayInput.toIntOrNull() ?: initialDate.dayOfMonth).coerceIn(1, maxD)
+        LocalDate.of(y, m, d)
+    }
+
+    val selectedTarget: Pair<LocalDate, ShiftType>? = remember(resolvedWishDate, wishShiftType, allSchedules, myKip) {
+        val daySched = allSchedules[resolvedWishDate.toString()]
+        if (daySched != null && daySched.kipFor(wishShiftType).equals(myKip, ignoreCase = true)) {
+            resolvedWishDate to wishShiftType
+        } else {
+            myShiftOptions.firstOrNull { it.first == resolvedWishDate }
+        }
+    }
+
     var learnedPatterns by remember { mutableStateOf(repo.getLearnedSwapPatterns()) }
 
     val suggestions = remember(selectedTarget, learnedPatterns, allSchedules, myKip) {
@@ -1927,7 +2031,7 @@ private fun ShiftSwapDialog(
         )
     }
 
-    var manualPayDate by remember { mutableStateOf((selectedTarget?.first ?: initialDate).plusDays(2).toString()) }
+    var manualPayDate by remember(resolvedWishDate) { mutableStateOf(resolvedWishDate.plusDays(2).toString()) }
     var manualPayShift by remember { mutableStateOf(ShiftType.MORNING) }
     var patternName by remember { mutableStateOf("") }
     var teachStatus by remember { mutableStateOf<String?>(null) }
@@ -2078,40 +2182,83 @@ private fun ShiftSwapDialog(
                 }
             }
 
-            if (selectedTarget != null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color.White.copy(alpha = 0.07f))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color.White.copy(alpha = 0.07f))
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(
-                        onClick = { if (selectedIdx > 0) selectedIdx-- },
-                        modifier = Modifier.size(30.dp)
-                    ) {
-                        Icon(Icons.Default.KeyboardArrowLeft, contentDescription = null, tint = p.softWhite)
-                    }
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("Ca muốn nghỉ", color = p.mutedText, fontSize = 10.sp)
-                        Text(
-                            text = "${selectedTarget.second.displayName} • ${selectedTarget.first.format(dateFmt)}",
-                            color = p.highlightYellow,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    IconButton(
-                        onClick = { if (selectedIdx < myShiftOptions.lastIndex) selectedIdx++ },
-                        modifier = Modifier.size(30.dp)
-                    ) {
-                        Icon(Icons.Default.KeyboardArrowRight, contentDescription = null, tint = p.softWhite)
+                    Text("Ca muốn nghỉ", color = p.mutedText, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = if (selectedTarget != null) {
+                            "${selectedTarget.second.displayName} • ${selectedTarget.first.format(dateFmt)}"
+                        } else {
+                            "Kíp $myKip không có ca ${wishShiftType.shortName} ngày ${resolvedWishDate.format(dateFmt)}"
+                        },
+                        color = if (selectedTarget != null) p.highlightYellow else Color(0xFFFCA5A5),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = wishDayInput,
+                        onValueChange = { updated -> wishDayInput = updated.filter { ch -> ch.isDigit() }.take(2) },
+                        label = { Text("Ngày", maxLines = 1, fontSize = 11.sp) },
+                        singleLine = true,
+                        textStyle = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, fontFeatureSettings = "tnum"),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = wishMonthInput,
+                        onValueChange = { updated -> wishMonthInput = updated.filter { ch -> ch.isDigit() }.take(2) },
+                        label = { Text("Tháng", maxLines = 1, fontSize = 11.sp) },
+                        singleLine = true,
+                        textStyle = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, fontFeatureSettings = "tnum"),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = wishYearInput,
+                        onValueChange = { updated -> wishYearInput = updated.filter { ch -> ch.isDigit() }.take(4) },
+                        label = { Text("Năm", maxLines = 1, fontSize = 11.sp) },
+                        singleLine = true,
+                        textStyle = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, fontFeatureSettings = "tnum"),
+                        modifier = Modifier.weight(1.3f)
+                    )
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ShiftType.entries.forEach { st ->
+                        val active = wishShiftType == st
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (active) p.highlightYellow else Color.White.copy(alpha = 0.08f))
+                                .clickable { wishShiftType = st }
+                                .padding(vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = st.shortName,
+                                color = if (active) Color(0xFF0F172A) else p.softWhite,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
-            } else {
-                Text("Không tìm thấy ca trực nào quanh ngày này.", color = p.mutedText, fontSize = 13.sp)
             }
 
             if (mode == 0 && selectedTarget != null) {
@@ -2153,7 +2300,7 @@ private fun ShiftSwapDialog(
                             }
                             val partnerKips = sug.steps.map { it.toKip }.filter { it != myKip }.distinct()
                             val partnerText = partnerKips.joinToString(" | ") { k ->
-                                "Kíp $k: ${settings.kipMembers[k].orEmpty()}"
+                                "Kíp $k: ${cleanNames(settings.kipMembers[k].orEmpty())}"
                             }
                             if (partnerText.isNotBlank()) {
                                 Text(partnerText, color = p.mutedText, fontSize = 11.sp, maxLines = 2)
@@ -2509,7 +2656,7 @@ private fun SettingsTab(
     val nowMonth = YearMonth.now()
     val monthMembers = remember(settings, nowMonth) {
         settings.effectiveKipMembersForMonth(nowMonth).mapValues { (_, v) ->
-            cleanNames(v)
+            formatNamesNewlineAfterComma(v)
         }.toMutableMap()
     }
     val otherRolesForNowMonth = remember(settings, nowMonth) {
@@ -2744,7 +2891,7 @@ private fun SettingsTab(
         }
 
         item {
-            val currentCrew = membersMap[settings.selectedKip].orEmpty()
+            val currentCrew = cleanNames(membersMap[settings.selectedKip].orEmpty())
             GlassPanel(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -3072,30 +3219,25 @@ private fun SettingsTab(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         LiquidGlassCountdownActionIcon(
-                            action = CountdownControlAction.PLAY,
-                            contentDescription = "Bắt đầu / Tiếp tục",
+                            action = if (localCountdownRunning) CountdownControlAction.PAUSE else CountdownControlAction.PLAY,
+                            contentDescription = if (localCountdownRunning) "Tạm dừng" else "Bắt đầu / Tiếp tục",
                             active = localCountdownRunning,
                             onClick = {
-                                val targetSec = if (localCountdownRemainingSec > 0L) {
-                                    localCountdownRemainingSec
+                                if (localCountdownRunning) {
+                                    localCountdownRunning = false
                                 } else {
-                                    val configured = computeConfiguredCountdownSeconds()
-                                    localCountdownConfiguredTotalSec = configured
-                                    configured
+                                    val targetSec = if (localCountdownRemainingSec > 0L) {
+                                        localCountdownRemainingSec
+                                    } else {
+                                        val configured = computeConfiguredCountdownSeconds()
+                                        localCountdownConfiguredTotalSec = configured
+                                        configured
+                                    }
+                                    localCountdownRemainingSec = targetSec
+                                    localCountdownRunning = true
+                                    val minsForScheduler = ((targetSec + 59L) / 60L).toInt().coerceIn(1, 180)
+                                    onStartNapCountdown(minsForScheduler)
                                 }
-                                localCountdownRemainingSec = targetSec
-                                localCountdownRunning = true
-                                val minsForScheduler = ((targetSec + 59L) / 60L).toInt().coerceIn(1, 180)
-                                onStartNapCountdown(minsForScheduler)
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                        LiquidGlassCountdownActionIcon(
-                            action = CountdownControlAction.PAUSE,
-                            contentDescription = "Tạm dừng",
-                            active = !localCountdownRunning && localCountdownRemainingSec > 0L,
-                            onClick = {
-                                localCountdownRunning = false
                             },
                             modifier = Modifier.weight(1f)
                         )
@@ -3412,7 +3554,7 @@ private fun SettingsTab(
                 )
                 DefaultScheduleData.ALL_KIPS.forEach { kip ->
                     var text by remember(membersMap, kip) {
-                        mutableStateOf(cleanNames(membersMap[kip].orEmpty()))
+                        mutableStateOf(formatNamesNewlineAfterComma(membersMap[kip].orEmpty()))
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedTextField(
@@ -3424,7 +3566,8 @@ private fun SettingsTab(
                             },
                             label = { Text("Kíp $kip") },
                             modifier = Modifier.fillMaxWidth(),
-                            maxLines = 3
+                            minLines = 2,
+                            maxLines = 5
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -3452,7 +3595,7 @@ private fun SettingsTab(
                 DialogActionBar(
                     primaryLabel = "Lưu",
                     onPrimary = {
-                        membersMap = membersMap.mapValues { (_, v) -> cleanNames(v) }.toMutableMap()
+                        membersMap = membersMap.mapValues { (_, v) -> formatNamesNewlineAfterComma(v) }.toMutableMap()
                         onSave(buildUpdatedSettings())
                         showCrewPopup = false
                     },
@@ -3465,10 +3608,14 @@ private fun SettingsTab(
 
     activeOtherRolesKip?.let { targetKip ->
         val normalizedKip = targetKip.trim().uppercase()
-        OtherRolesDialog(
+        EditableOtherRolesDialog(
             kip = normalizedKip,
-            roles = otherRolesForNowMonth[normalizedKip].orEmpty(),
-            onDismiss = { activeOtherRolesKip = null }
+            initialRoles = otherRolesForNowMonth[normalizedKip].orEmpty(),
+            onDismiss = { activeOtherRolesKip = null },
+            onSaveRoles = { updatedRoles ->
+                repo.saveMonthOtherRolesForKip(nowMonth, normalizedKip, updatedRoles)
+                onSave(repo.getSettings())
+            }
         )
     }
 }
