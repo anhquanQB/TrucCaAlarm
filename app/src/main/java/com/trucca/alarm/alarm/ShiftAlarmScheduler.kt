@@ -9,16 +9,32 @@ import androidx.core.content.ContextCompat
 import com.trucca.alarm.MainActivity
 import com.trucca.alarm.data.ScheduleRepository
 import com.trucca.alarm.model.LunarCalendarUtil
+import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 object ShiftAlarmScheduler {
 
-    private const val MAX_SCHEDULED_ALARMS = 14
+    private const val MAX_SCHEDULED_ALARMS = 20
     private const val BASE_REQUEST_CODE = 5000
     private const val TEST_REQUEST_CODE = 9999
+
+    fun warmUpWatchService(context: Context) {
+        val intent = Intent(context, AlarmService::class.java).apply {
+            action = AlarmService.ACTION_WARMUP_WATCH
+        }
+        try {
+            ContextCompat.startForegroundService(context, intent)
+        } catch (_: Exception) {
+            try {
+                context.startService(intent)
+            } catch (_: Exception) {
+            }
+        }
+    }
 
     fun startNapCountdown(context: Context, minutes: Int) {
         val safeMin = minutes.coerceIn(1, 180)
@@ -47,28 +63,29 @@ object ShiftAlarmScheduler {
 
         val now = LocalDateTime.now()
         val activeKip = settings.effectiveKipForMonth(YearMonth.from(now))
-        val upcoming = repo.getUpcomingShiftsForKip(activeKip, now, MAX_SCHEDULED_ALARMS)
+        val upcoming = repo.getUpcomingShiftsForKip(activeKip, now, MAX_SCHEDULED_ALARMS - 6)
         var scheduledCount = 0
 
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val dateFmt = DateTimeFormatter.ofPattern("dd/MM")
+        val timeFmt = DateTimeFormatter.ofPattern("HH:mm")
 
-        upcoming.forEachIndexed { index, shift ->
-            if (shift.alarmDateTime.isAfter(now)) {
+        upcoming.forEach { shift ->
+            if (scheduledCount < MAX_SCHEDULED_ALARMS && shift.alarmDateTime.isAfter(now)) {
                 val triggerMillis = shift.alarmDateTime
                     .atZone(ZoneId.systemDefault())
                     .toInstant()
                     .toEpochMilli()
 
                 val range = settings.shiftTimeConfig.formattedRange(shift.shiftType)
-                val title = "${shift.shiftType.displayName} • Kíp ${shift.kip}"
+                val title = "Báo thức"
                 val lunarTag = LunarCalendarUtil.fromSolar(shift.shiftDate).compactTag()
-                val detail = "$range • ${shift.shiftDate.format(dateFmt)}$lunarTag"
+                val detail = "${shift.shiftType.displayName} • $range • ${shift.shiftDate.format(dateFmt)}$lunarTag"
 
                 scheduleExact(
                     context = context,
                     alarmManager = alarmManager,
-                    requestCode = BASE_REQUEST_CODE + index,
+                    requestCode = BASE_REQUEST_CODE + scheduledCount,
                     triggerAtMillis = triggerMillis,
                     title = title,
                     detail = detail
@@ -76,6 +93,41 @@ object ShiftAlarmScheduler {
                 scheduledCount++
             }
         }
+
+        // Lên lịch cho các báo thức tự do đang bật
+        val today = now.toLocalDate()
+        settings.customAlarms.filter { it.enabled }.forEach { item ->
+            if (scheduledCount >= MAX_SCHEDULED_ALARMS) return@forEach
+            val targetDate = item.targetDate?.let {
+                try { LocalDate.parse(it) } catch (_: Exception) { null }
+            }
+            val candidateDt: LocalDateTime? = if (targetDate != null) {
+                val dt = LocalDateTime.of(targetDate, LocalTime.of(item.hour, item.minute))
+                if (dt.isAfter(now)) dt else null
+            } else {
+                val dtToday = LocalDateTime.of(today, LocalTime.of(item.hour, item.minute))
+                if (dtToday.isAfter(now)) dtToday else dtToday.plusDays(1)
+            }
+
+            if (candidateDt != null) {
+                val triggerMillis = candidateDt
+                    .atZone(ZoneId.systemDefault())
+                    .toInstant()
+                    .toEpochMilli()
+                val labelPart = if (item.label.isNotBlank()) item.label else "Báo thức"
+                val detail = "$labelPart • ${candidateDt.format(timeFmt)} • ${candidateDt.toLocalDate().format(dateFmt)}"
+                scheduleExact(
+                    context = context,
+                    alarmManager = alarmManager,
+                    requestCode = BASE_REQUEST_CODE + scheduledCount,
+                    triggerAtMillis = triggerMillis,
+                    title = "Báo thức",
+                    detail = detail
+                )
+                scheduledCount++
+            }
+        }
+
         return scheduledCount
     }
 
@@ -87,16 +139,10 @@ object ShiftAlarmScheduler {
         val nextShift = repo.getUpcomingShiftsForKip(activeKip, now, 1).firstOrNull()
         val dateFmt = DateTimeFormatter.ofPattern("dd/MM")
 
-        val shiftTitle = if (nextShift != null) {
-            "${nextShift.shiftType.displayName} • Kíp $activeKip"
-        } else {
-            "Ca Sáng • Kíp $activeKip"
-        }
-
         val detail = if (nextShift != null) {
             val range = settings.shiftTimeConfig.formattedRange(nextShift.shiftType)
             val lunarTag = LunarCalendarUtil.fromSolar(nextShift.shiftDate).compactTag()
-            "$range • ${nextShift.shiftDate.format(dateFmt)}$lunarTag"
+            "${nextShift.shiftType.displayName} • $range • ${nextShift.shiftDate.format(dateFmt)}$lunarTag"
         } else {
             "07:00 – 15:00"
         }
@@ -108,7 +154,7 @@ object ShiftAlarmScheduler {
             alarmManager = alarmManager,
             requestCode = TEST_REQUEST_CODE,
             triggerAtMillis = triggerAtMillis,
-            title = shiftTitle,
+            title = "Báo thức",
             detail = detail
         )
     }
