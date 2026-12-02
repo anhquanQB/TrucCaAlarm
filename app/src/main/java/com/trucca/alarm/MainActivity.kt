@@ -168,12 +168,12 @@ class MainActivity : ComponentActivity() {
                         ShiftAlarmScheduler.warmUpWatchService(this)
                         ShiftAlarmScheduler.startNapCountdown(this, minutes)
                         appSettings = repo.getSettings()
-                        statusMessage = "Đã bật đếm ngược ngủ thêm $minutes phút."
+                        statusMessage = "Đã bật đếm ngược $minutes phút."
                     },
                     onCancelNapCountdown = {
                         ShiftAlarmScheduler.cancelNapCountdown(this)
                         appSettings = repo.getSettings()
-                        statusMessage = "Đã hủy đếm ngược ngủ thêm."
+                        statusMessage = "Đã hủy đếm ngược."
                     },
                     onOpenDevicePermissionGuide = {
                         openManufacturerPermissionPage()
