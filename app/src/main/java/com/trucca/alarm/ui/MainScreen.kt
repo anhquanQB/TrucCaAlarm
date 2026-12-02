@@ -72,6 +72,7 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -995,7 +996,6 @@ private fun CalendarTab(
             .fillMaxSize()
             .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 0.dp)
     ) {
-        // Mục 1 & 2: Thu gọn cụm chọn Kíp & xóa/giữ tháng vào pop-up Đổi ca, bỏ chữ cứng tháng/năm
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1123,7 +1123,6 @@ private fun CalendarTab(
                                 modifier = Modifier.weight(1.2f),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                // Mục 4: Bỏ ký hiệu * sau số ngày trên bảng Lịch tháng
                                 Text(
                                     text = "$dayNum",
                                     color = if (isToday) p.highlightYellow else p.softWhite,
@@ -1192,7 +1191,6 @@ private fun CalendarTab(
         ShiftSwapDialog(
             repo = repo,
             settings = swapSettings,
-            currentMonth = currentMonth,
             selectedMonthKip = monthKip,
             initialDate = swapTargetDay ?: LocalDate.now(),
             onSelectMonthKip = { kip -> onMonthKipChanged(currentMonth, kip) },
@@ -1378,7 +1376,6 @@ private fun ShiftAssignmentRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.Top
     ) {
-        // Mục 7: Thu nhỏ ô "Kíp ca..." (chứa 1 ký tự mã Kíp)
         OutlinedTextField(
             value = kipValue,
             onValueChange = { raw ->
@@ -1387,7 +1384,7 @@ private fun ShiftAssignmentRow(
             },
             label = { Text(kipLabel, maxLines = 1, fontSize = 11.sp) },
             singleLine = true,
-            textStyle = androidx.compose.ui.text.TextStyle(
+            textStyle = TextStyle(
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
                 textAlign = TextAlign.Center
@@ -1395,7 +1392,6 @@ private fun ShiftAssignmentRow(
             modifier = Modifier.width(86.dp)
         )
 
-        // Mục 7: Nới rộng ô "Người đi ca..." + nút "Nhân Sự Khác" góc dưới bên phải
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -1613,7 +1609,6 @@ private fun EditDayDialog(
 private fun ShiftSwapDialog(
     repo: ScheduleRepository,
     settings: AppSettings,
-    currentMonth: YearMonth,
     selectedMonthKip: String,
     initialDate: LocalDate,
     onSelectMonthKip: (String) -> Unit,
@@ -1696,7 +1691,6 @@ private fun ShiftSwapDialog(
                 fontWeight = FontWeight.Bold
             )
 
-            // Mục 1: Chọn Kíp tháng đang xem chuyển vào pop-up Đổi ca
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1734,7 +1728,6 @@ private fun ShiftSwapDialog(
                 }
             }
 
-            // Mục 1 & 9: Dọn lịch tháng chuyển vào pop-up Đổi ca
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -2395,7 +2388,6 @@ private fun SettingsTab(
             }
         }
 
-        // Mục 5, 6, 10: Rút gọn nhãn "Báo thức", bỏ nút gạt Switch trên thẻ
         item {
             GlassPanel(
                 modifier = Modifier
@@ -2431,7 +2423,6 @@ private fun SettingsTab(
             }
         }
 
-        // Mục 5, 6, 10: Rút gọn nhãn "Rung đồng hồ", bỏ nút gạt Switch
         item {
             GlassPanel(
                 modifier = Modifier
@@ -2458,14 +2449,13 @@ private fun SettingsTab(
                     }
                     InfoHintButton(
                         title = "Rung đồng hồ",
-                        message = "Luôn đẩy thông báo rung sang đồng hồ thông minh (Huawei Watch GT 6 Pro, Garmin, Xiaomi, Samsung...). Có thể thử rung hoặc mở quyền chạy ngầm của máy.",
+                        message = "Luôn đẩy thông báo rung sang đồng hồ thông minh (Huawei Watch GT 6 Pro, Garmin, Xiaomi, Samsung...). Có thể mở Quyền chạy ngầm của máy.",
                         onShowInfo = onShowInfo
                     )
                 }
             }
         }
 
-        // Mục 2, 6, 10: Rút gọn nhãn "Nhân sự trực ca", bỏ chữ cứng tháng/năm và "mặc định"
         item {
             val currentCrew = membersMap[settings.selectedKip].orEmpty()
             GlassPanel(
@@ -2644,7 +2634,6 @@ private fun SettingsTab(
                     .verticalScroll(alarmScroll),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Mục 6 & 10: Tiêu đề rút gọn "Báo thức" + nút "i"
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -2710,7 +2699,6 @@ private fun SettingsTab(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                // Mục 10: Nhãn rút gọn "Ngủ thêm"
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2778,7 +2766,6 @@ private fun SettingsTab(
                     }
                 }
 
-                // Mục 10: Báo thức tự do — thẻ 2 hàng (hàng trên: ngày + giờ; hàng dưới: nội dung tô đậm)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2847,14 +2834,12 @@ private fun SettingsTab(
                                     .clickable { editingFreeAlarm = item },
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                // Hàng trên: ngày tháng năm cùng giờ
                                 Text(
                                     text = topDateTimeText,
                                     color = p.highlightYellow,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold
                                 )
-                                // Hàng dưới: nội dung ngắn gọn tô đậm (mặc định trống nếu chưa nhập)
                                 if (item.label.isNotBlank()) {
                                     Text(
                                         text = item.label,
@@ -2900,7 +2885,6 @@ private fun SettingsTab(
         }
     }
 
-    // Mục 10: Pop-up chỉnh báo thức tự do — chọn ngày + giờ + phút + ô nội dung để trống mặc định
     editingFreeAlarm?.let { target ->
         val initialDate = target.targetDate?.let {
             try { LocalDate.parse(it) } catch (_: Exception) { LocalDate.now() }
@@ -2987,7 +2971,6 @@ private fun SettingsTab(
         }
     }
 
-    // Mục 5, 8, 9, 10: Luôn bật đẩy rung đồng hồ, xóa nút/tùy chọn tắt, rút gọn tiêu đề
     if (showWatchPopup) {
         BouncyGlassDialog(onDismissRequest = { showWatchPopup = false }) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -3041,7 +3024,6 @@ private fun SettingsTab(
         }
     }
 
-    // Mục 2, 3, 6, 7, 10: Nhân sự trực ca (bỏ chữ cứng tháng/năm & "mặc định", chuẩn hóa dấu phẩy, nút Nhân Sự Khác)
     if (showCrewPopup) {
         BouncyGlassDialog(onDismissRequest = { showCrewPopup = false }) {
             val crewScroll = rememberScrollState()
@@ -3069,9 +3051,9 @@ private fun SettingsTab(
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedTextField(
                             value = text,
-                            onValueChange = {
-                                text = it
-                                val nextMap = membersMap.toMutableMap().apply { put(kip, it) }
+                            onValueChange = { updatedText ->
+                                text = updatedText
+                                val nextMap = membersMap.toMutableMap().apply { put(kip, updatedText) }
                                 membersMap = nextMap
                             },
                             label = { Text("Kíp $kip") },
