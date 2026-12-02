@@ -55,11 +55,6 @@ class AlarmService : Service() {
             for (pkg in COMPANION_WATCH_PACKAGES) {
                 try {
                     pm.getPackageInfo(pkg, 0)
-                    val svcIntent = Intent().setPackage(pkg)
-                    try {
-                        context.startService(svcIntent)
-                    } catch (_: Exception) {
-                    }
                     val launchIntent = pm.getLaunchIntentForPackage(pkg)?.apply {
                         addFlags(
                             Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -100,7 +95,7 @@ class AlarmService : Service() {
 
             seq++
             if (seq == 1 || seq % 5 == 0) {
-                wakeCompanionWatchApps()
+                handler.post { wakeCompanionWatchApps() }
             }
             vibrateNow()
             pushWatchPulse(seq)
@@ -141,35 +136,58 @@ class AlarmService : Service() {
             getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
         }
         createChannel()
+        ensureForegroundImmediately("Đang khởi động")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_WARMUP_WATCH -> {
-                wakeCompanionWatchApps()
-                if (!sessionActive) {
-                    stopSelf()
-                }
-            }
+        createChannel()
+        val action = intent?.action
+        when (action) {
             ACTION_START_1H -> {
                 shiftTitle = intent.getStringExtra(EXTRA_TITLE)?.ifBlank { "Báo thức" } ?: "Báo thức"
                 shiftDetail = intent.getStringExtra(EXTRA_DETAIL)?.ifBlank { "Đến giờ trực" } ?: "Đến giờ trực"
+                ensureForegroundImmediately("Đang rung")
                 startSession()
             }
             ACTION_START_NAP_TIMER -> {
                 val minutes = intent.getIntExtra(EXTRA_NAP_MINUTES, 15).coerceIn(1, 180)
+                ensureForegroundImmediately("Ngủ thêm $minutes phút")
                 startNapCountdown(minutes)
             }
-            ACTION_SNOOZE_1MIN -> snooze1Min()
+            ACTION_WARMUP_WATCH -> {
+                ensureForegroundImmediately("Đồng bộ đồng hồ")
+                handler.postDelayed({
+                    wakeCompanionWatchApps()
+                    if (!sessionActive) {
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    }
+                }, 250L)
+            }
+            ACTION_SNOOZE_1MIN -> {
+                if (!sessionActive) ensureForegroundImmediately("Tạm ngừng 1 phút")
+                snooze1Min()
+            }
             ACTION_CANCEL_1H -> {
+                ensureForegroundImmediately("Đang hủy báo thức")
                 val extraNotifId = intent.getIntExtra(EXTRA_NOTIF_ID, -1)
                 if (extraNotifId > 0) {
                     (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(extraNotifId)
                 }
                 stopAll()
             }
+            else -> {
+                ensureForegroundImmediately("Đang chạy")
+            }
         }
         return START_NOT_STICKY
+    }
+
+    private fun ensureForegroundImmediately(statusText: String) {
+        try {
+            startForeground(FG_ID, buildFgNotif(statusText))
+        } catch (_: Exception) {
+        }
     }
 
     private fun startNapCountdown(minutes: Int) {
@@ -185,8 +203,8 @@ class AlarmService : Service() {
             )
         )
         acquireWakeLock()
-        wakeCompanionWatchApps()
-        startForeground(FG_ID, buildFgNotif("Ngủ thêm $minutes phút"))
+        updateFgNotif("Ngủ thêm $minutes phút")
+        handler.postDelayed({ wakeCompanionWatchApps() }, 300L)
         handler.postDelayed(napFinishTask, delayMs)
     }
 
@@ -198,11 +216,11 @@ class AlarmService : Service() {
         seq = 0
 
         acquireWakeLock()
-        wakeCompanionWatchApps()
-        startForeground(FG_ID, buildFgNotif("Đang rung"))
+        updateFgNotif("Đang rung")
         handler.postDelayed(expireTask, WINDOW_MS)
         openPopup()
         vibrateNow()
+        handler.postDelayed({ wakeCompanionWatchApps() }, 400L)
         handler.postDelayed(pulseTask, WATCH_WARMUP_DELAY_MS)
     }
 
@@ -211,10 +229,10 @@ class AlarmService : Service() {
         handler.removeCallbacks(pulseTask)
         vibActive = true
         acquireWakeLock()
-        wakeCompanionWatchApps()
         updateFgNotif("Đang rung")
         openPopup()
         vibrateNow()
+        handler.postDelayed({ wakeCompanionWatchApps() }, 400L)
         handler.postDelayed(pulseTask, WATCH_WARMUP_DELAY_MS)
     }
 
