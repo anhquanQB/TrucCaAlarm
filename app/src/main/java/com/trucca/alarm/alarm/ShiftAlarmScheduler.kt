@@ -18,8 +18,8 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 /**
- * Điều phối thống nhất luồng báo thức & đẩy rung đồng hồ thông minh (OOP).
- * Mọi loại báo thức (ca trực, đếm ngược, báo thức tự do, thử rung) đều đi qua cùng một chuẩn kích hoạt.
+ * Dieu phoi thong nhat luong bao thuc & day rung dong ho thong minh (OOP).
+ * Moi loai bao thuc (ca truc, dem nguoc, bao thuc tu do, thu rung) deu di qua cung mot chuan kich hoat.
  */
 interface AlarmTriggerCoordinator {
     fun triggerNow(context: Context, title: String, detail: String)
@@ -106,15 +106,16 @@ object ShiftAlarmScheduler {
     fun startNapCountdown(context: Context, minutes: Int) {
         val safeMin = minutes.coerceIn(1, 180)
         val label = formatHms(safeMin * 60L)
-        UnifiedAlarmCoordinator.startCountdownSeconds(context, safeMin * 60L, label)
+        UnifiedAlarmCoordinator.startCountdownSeconds(context, safeMin * 60L, "HET GIO ROI !!! ($label)")
     }
 
     fun startNapCountdownHms(context: Context, hours: Int, minutes: Int, seconds: Int) {
-        val h = hours.coerceIn(0, 23)
+        val h = hours.coerceIn(0, 99)
         val m = minutes.coerceIn(0, 59)
         val s = seconds.coerceIn(0, 59)
         val totalSec = (h * 3600L + m * 60L + s).coerceAtLeast(1L)
-        UnifiedAlarmCoordinator.startCountdownSeconds(context, totalSec, formatHms(totalSec))
+        val label = formatHms(totalSec)
+        UnifiedAlarmCoordinator.startCountdownSeconds(context, totalSec, "HET GIO ROI !!! ($label)")
     }
 
     fun pauseNapCountdown(context: Context, remainingSeconds: Long) {
