@@ -1,6 +1,7 @@
 package com.trucca.alarm
 
 import android.Manifest
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -193,7 +194,7 @@ class MainActivity : ComponentActivity() {
             }
             if (brand.contains("huawei") || brand.contains("honor")) {
                 add(Intent().apply {
-                    component = android.content.ComponentName(
+                    component = ComponentName(
                         "com.huawei.systemmanager",
                         "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"
                     )
@@ -201,7 +202,7 @@ class MainActivity : ComponentActivity() {
             }
             if (brand.contains("oppo") || brand.contains("realme") || brand.contains("oneplus")) {
                 add(Intent().apply {
-                    component = android.content.ComponentName(
+                    component = ComponentName(
                         "com.coloros.safecenter",
                         "com.coloros.safecenter.startupapp.StartupAppListActivity"
                     )
