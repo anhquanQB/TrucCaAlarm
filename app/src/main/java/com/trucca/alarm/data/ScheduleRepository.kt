@@ -25,12 +25,15 @@ class ScheduleRepository(context: Context) {
         cachedSettings?.let { return it }
         val raw = prefs.getString(KEY_SETTINGS, null)
         val loaded = if (raw.isNullOrBlank()) {
-            AppSettings(watchSyncEnabled = true)
+            AppSettings(watchSyncEnabled = true, alarmEnabled = true)
         } else {
             try {
-                (gson.fromJson(raw, AppSettings::class.java) ?: AppSettings()).copy(watchSyncEnabled = true)
+                (gson.fromJson(raw, AppSettings::class.java) ?: AppSettings()).copy(
+                    watchSyncEnabled = true,
+                    alarmEnabled = true
+                )
             } catch (_: Exception) {
-                AppSettings(watchSyncEnabled = true)
+                AppSettings(watchSyncEnabled = true, alarmEnabled = true)
             }
         }
         cachedSettings = loaded
@@ -47,15 +50,11 @@ class ScheduleRepository(context: Context) {
         val normalized = settings.copy(
             selectedKip = syncedMonthlyKips[currentMonthKey] ?: settings.selectedKip,
             monthlyKipMap = syncedMonthlyKips,
-            watchSyncEnabled = true
+            watchSyncEnabled = true,
+            alarmEnabled = true
         )
         cachedSettings = normalized
         prefs.edit().putString(KEY_SETTINGS, gson.toJson(normalized)).apply()
-    }
-
-    fun setKipForMonth(yearMonth: YearMonth, kip: String) {
-        val current = getSettings()
-        saveSettings(current.withKipForMonth(yearMonth, kip))
     }
 
     fun upsertMonthlyKipMembers(yearMonth: YearMonth, importedMembers: Map<String, String>) {
@@ -97,8 +96,13 @@ class ScheduleRepository(context: Context) {
         val existingForMonth = current.monthlyOtherRolesByKip[key].orEmpty().toMutableMap()
         importedOtherRoles.forEach { (rawKip, roles) ->
             val kip = rawKip.trim().uppercase()
-            if (kip.isNotBlank() && roles.isNotEmpty()) {
-                existingForMonth[kip] = roles
+            if (kip.isNotBlank()) {
+                val cleanedRoles = roles.filter {
+                    it.roleTitle.isNotBlank() || it.membersText.isNotBlank()
+                }
+                if (cleanedRoles.isNotEmpty()) {
+                    existingForMonth[kip] = cleanedRoles
+                }
             }
         }
         val updatedAll = current.monthlyOtherRolesByKip.toMutableMap().apply {
@@ -107,8 +111,26 @@ class ScheduleRepository(context: Context) {
         saveSettings(current.copy(monthlyOtherRolesByKip = updatedAll))
     }
 
-    fun getKipMembersForDate(date: LocalDate, settings: AppSettings = getSettings()): Map<String, String> {
-        return settings.effectiveKipMembersForMonth(YearMonth.from(date))
+    fun saveMonthOtherRolesForKip(
+        yearMonth: YearMonth,
+        kip: String,
+        roles: List<RolePersonnelEntry>
+    ) {
+        val normalizedKip = kip.trim().uppercase()
+        if (normalizedKip.isBlank()) return
+        val current = getSettings()
+        val key = current.monthKey(yearMonth)
+        val monthMap = current.monthlyOtherRolesByKip[key].orEmpty().toMutableMap()
+        val cleanedList = roles.filter { it.roleTitle.isNotBlank() || it.membersText.isNotBlank() }
+        if (cleanedList.isEmpty()) {
+            monthMap.remove(normalizedKip)
+        } else {
+            monthMap[normalizedKip] = cleanedList
+        }
+        val nextAll = current.monthlyOtherRolesByKip.toMutableMap().apply {
+            if (monthMap.isEmpty()) remove(key) else put(key, monthMap)
+        }
+        saveSettings(current.copy(monthlyOtherRolesByKip = nextAll))
     }
 
     fun getAllSchedules(): Map<String, DaySchedule> {
@@ -135,34 +157,28 @@ class ScheduleRepository(context: Context) {
         prefs.edit().putString(KEY_SCHEDULES, gson.toJson(sortedMap.values.toList())).apply()
     }
 
+    private fun mergeDaySchedule(existing: DaySchedule?, incoming: DaySchedule): DaySchedule {
+        return if (existing != null) {
+            incoming.copy(
+                morningMembers = incoming.morningMembers.ifBlank { existing.morningMembers },
+                afternoonMembers = incoming.afternoonMembers.ifBlank { existing.afternoonMembers },
+                nightMembers = incoming.nightMembers.ifBlank { existing.nightMembers }
+            )
+        } else {
+            incoming
+        }
+    }
+
     fun upsertSchedules(items: List<DaySchedule>) {
         val current = getAllSchedules().toMutableMap()
         items.forEach { incoming ->
-            val existing = current[incoming.date]
-            current[incoming.date] = if (existing != null) {
-                incoming.copy(
-                    morningMembers = incoming.morningMembers.ifBlank { existing.morningMembers },
-                    afternoonMembers = incoming.afternoonMembers.ifBlank { existing.afternoonMembers },
-                    nightMembers = incoming.nightMembers.ifBlank { existing.nightMembers }
-                )
-            } else {
-                incoming
-            }
+            current[incoming.date] = mergeDaySchedule(current[incoming.date], incoming)
         }
         saveSchedulesMap(current)
 
         val orig = loadSchedulesByKey(KEY_ORIGINAL_SCHEDULES)?.toMutableMap() ?: current.toMutableMap()
         items.forEach { incoming ->
-            val existing = orig[incoming.date]
-            orig[incoming.date] = if (existing != null) {
-                incoming.copy(
-                    morningMembers = incoming.morningMembers.ifBlank { existing.morningMembers },
-                    afternoonMembers = incoming.afternoonMembers.ifBlank { existing.afternoonMembers },
-                    nightMembers = incoming.nightMembers.ifBlank { existing.nightMembers }
-                )
-            } else {
-                incoming
-            }
+            orig[incoming.date] = mergeDaySchedule(orig[incoming.date], incoming)
         }
         saveSchedulesByKey(KEY_ORIGINAL_SCHEDULES, orig)
     }
@@ -181,16 +197,7 @@ class ScheduleRepository(context: Context) {
 
         val next = current.toMutableMap()
         updatedDays.forEach { incoming ->
-            val existing = next[incoming.date]
-            next[incoming.date] = if (existing != null) {
-                incoming.copy(
-                    morningMembers = incoming.morningMembers.ifBlank { existing.morningMembers },
-                    afternoonMembers = incoming.afternoonMembers.ifBlank { existing.afternoonMembers },
-                    nightMembers = incoming.nightMembers.ifBlank { existing.nightMembers }
-                )
-            } else {
-                incoming
-            }
+            next[incoming.date] = mergeDaySchedule(next[incoming.date], incoming)
         }
         saveSchedulesMap(next)
     }
@@ -442,12 +449,6 @@ class ScheduleRepository(context: Context) {
 
     fun saveLearnedSwapPattern(pattern: LearnedSwapPattern) {
         val updated = (getLearnedSwapPatterns() + pattern).takeLast(30)
-        cachedLearnedPatterns = updated
-        prefs.edit().putString(KEY_LEARNED_SWAPS, gson.toJson(updated)).apply()
-    }
-
-    fun deleteLearnedSwapPattern(id: String) {
-        val updated = getLearnedSwapPatterns().filterNot { it.id == id }
         cachedLearnedPatterns = updated
         prefs.edit().putString(KEY_LEARNED_SWAPS, gson.toJson(updated)).apply()
     }
