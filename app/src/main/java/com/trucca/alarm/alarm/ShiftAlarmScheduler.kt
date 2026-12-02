@@ -18,8 +18,8 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 /**
- * Dieu phoi thong nhat luong bao thuc & day rung dong ho thong minh (OOP).
- * Moi loai bao thuc (ca truc, dem nguoc, bao thuc tu do, thu rung) deu di qua cung mot chuan kich hoat.
+ * Điều phối thống nhất luồng báo thức & đẩy rung đồng hồ thông minh (OOP).
+ * Mọi loại báo thức (ca trực, đếm ngược, báo thức tự do, thử chuông) đều đi qua cùng một chuẩn kích hoạt.
  */
 interface AlarmTriggerCoordinator {
     fun triggerNow(context: Context, title: String, detail: String)
@@ -106,7 +106,7 @@ object ShiftAlarmScheduler {
     fun startNapCountdown(context: Context, minutes: Int) {
         val safeMin = minutes.coerceIn(1, 180)
         val label = formatHms(safeMin * 60L)
-        UnifiedAlarmCoordinator.startCountdownSeconds(context, safeMin * 60L, "HET GIO ROI !!! ($label)")
+        UnifiedAlarmCoordinator.startCountdownSeconds(context, safeMin * 60L, label)
     }
 
     fun startNapCountdownHms(context: Context, hours: Int, minutes: Int, seconds: Int) {
@@ -115,7 +115,7 @@ object ShiftAlarmScheduler {
         val s = seconds.coerceIn(0, 59)
         val totalSec = (h * 3600L + m * 60L + s).coerceAtLeast(1L)
         val label = formatHms(totalSec)
-        UnifiedAlarmCoordinator.startCountdownSeconds(context, totalSec, "HET GIO ROI !!! ($label)")
+        UnifiedAlarmCoordinator.startCountdownSeconds(context, totalSec, label)
     }
 
     fun pauseNapCountdown(context: Context, remainingSeconds: Long) {
@@ -177,7 +177,7 @@ object ShiftAlarmScheduler {
                 val range = settings.shiftTimeConfig.formattedRange(shift.shiftType)
                 val title = "Báo thức"
                 val lunarTag = LunarCalendarUtil.fromSolar(shift.shiftDate).compactTag()
-                val detail = "${shift.shiftType.displayName} •$range • ${shift.shiftDate.format(dateFmt)}$lunarTag"
+                val detail = "${shift.shiftType.displayName} • $range • ${shift.shiftDate.format(dateFmt)}$lunarTag"
 
                 scheduleExact(
                     context = context,
@@ -227,21 +227,6 @@ object ShiftAlarmScheduler {
     }
 
     fun scheduleTestAlarm(context: Context, delaySeconds: Long = 5) {
-        val repo = ScheduleRepository(context)
-        val settings = repo.getSettings()
-        val now = LocalDateTime.now()
-        val activeKip = settings.effectiveKipForMonth(YearMonth.from(now))
-        val nextShift = repo.getUpcomingShiftsForKip(activeKip, now, 1).firstOrNull()
-        val dateFmt = DateTimeFormatter.ofPattern("dd/MM")
-
-        val detail = if (nextShift != null) {
-            val range = settings.shiftTimeConfig.formattedRange(nextShift.shiftType)
-            val lunarTag = LunarCalendarUtil.fromSolar(nextShift.shiftDate).compactTag()
-            "${nextShift.shiftType.displayName} •$range • ${nextShift.shiftDate.format(dateFmt)}$lunarTag"
-        } else {
-            "07:00 – 15:00"
-        }
-
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val triggerAtMillis = System.currentTimeMillis() + delaySeconds * 1000L
         scheduleExact(
@@ -250,7 +235,7 @@ object ShiftAlarmScheduler {
             requestCode = TEST_REQUEST_CODE,
             triggerAtMillis = triggerAtMillis,
             title = "Báo thức",
-            detail = detail
+            detail = "THỬ CHUÔNG"
         )
     }
 
