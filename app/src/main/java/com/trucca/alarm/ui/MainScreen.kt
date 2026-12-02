@@ -8,6 +8,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -65,12 +66,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -80,6 +88,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogWindowProvider
+import com.trucca.alarm.alarm.ShiftAlarmScheduler
 import com.trucca.alarm.data.ScheduleRepository
 import com.trucca.alarm.model.ActiveShiftInfo
 import com.trucca.alarm.model.AppSettings
@@ -322,6 +331,163 @@ fun MainScreen(
                             schedulesVersion++
                             onClearStatus()
                         }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TranslucentThemeClockIcon(
+    modifier: Modifier = Modifier,
+    size: Dp = 28.dp
+) {
+    val p = LocalGlassPalette.current
+    val shape = CircleShape
+    val fillBrush = Brush.linearGradient(
+        colors = listOf(
+            p.reflectionPrimary.copy(alpha = 0.28f),
+            p.reflectionSecondary.copy(alpha = 0.14f)
+        )
+    )
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(shape)
+            .background(fillBrush)
+            .border(1.dp, p.accent.copy(alpha = 0.65f), shape),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.size(size * 0.66f)) {
+            val c = Offset(this.size.width / 2f, this.size.height / 2f)
+            val r = (minOf(this.size.width, this.size.height) / 2f) - 1.5f
+            val strokeW = 1.8.dp.toPx()
+            drawCircle(
+                color = p.accent.copy(alpha = 0.90f),
+                radius = r,
+                center = c,
+                style = Stroke(width = strokeW)
+            )
+            drawLine(
+                color = p.softWhite.copy(alpha = 0.95f),
+                start = c,
+                end = Offset(c.x, c.y - r * 0.56f),
+                strokeWidth = strokeW,
+                cap = StrokeCap.Round
+            )
+            drawLine(
+                color = p.highlightYellow.copy(alpha = 0.95f),
+                start = c,
+                end = Offset(c.x + r * 0.44f, c.y + r * 0.14f),
+                strokeWidth = strokeW,
+                cap = StrokeCap.Round
+            )
+        }
+    }
+}
+
+private enum class TransportActionType {
+    PLAY, PAUSE, STOP, RESET
+}
+
+@Composable
+private fun LiquidGlassTransportIconButton(
+    type: TransportActionType,
+    contentDescription: String,
+    active: Boolean = false,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val p = LocalGlassPalette.current
+    val shape = RoundedCornerShape(12.dp)
+    val tintColor = when (type) {
+        TransportActionType.STOP -> p.highlightYellow
+        TransportActionType.RESET -> p.accent
+        else -> if (active) p.highlightYellow else p.softWhite
+    }
+    val bgBrush = Brush.linearGradient(
+        colors = listOf(
+            tintColor.copy(alpha = if (active) 0.28f else 0.16f),
+            p.reflectionPrimary.copy(alpha = 0.10f)
+        )
+    )
+    Box(
+        modifier = modifier
+            .height(44.dp)
+            .clip(shape)
+            .background(bgBrush)
+            .border(
+                width = if (active) 1.4.dp else 1.dp,
+                color = tintColor.copy(alpha = if (active) 0.85f else 0.45f),
+                shape = shape
+            )
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.size(18.dp)) {
+            val w = this.size.width
+            val h = this.size.height
+            when (type) {
+                TransportActionType.PLAY -> {
+                    val path = Path().apply {
+                        moveTo(w * 0.24f, h * 0.16f)
+                        lineTo(w * 0.84f, h * 0.50f)
+                        lineTo(w * 0.24f, h * 0.84f)
+                        close()
+                    }
+                    drawPath(path = path, color = tintColor.copy(alpha = 0.92f))
+                }
+                TransportActionType.PAUSE -> {
+                    val barW = w * 0.22f
+                    val top = h * 0.18f
+                    val barH = h * 0.64f
+                    drawRoundRect(
+                        color = tintColor.copy(alpha = 0.92f),
+                        topLeft = Offset(w * 0.22f, top),
+                        size = Size(barW, barH),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(3f, 3f)
+                    )
+                    drawRoundRect(
+                        color = tintColor.copy(alpha = 0.92f),
+                        topLeft = Offset(w * 0.56f, top),
+                        size = Size(barW, barH),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(3f, 3f)
+                    )
+                }
+                TransportActionType.STOP -> {
+                    val sq = minOf(w, h) * 0.62f
+                    drawRoundRect(
+                        color = tintColor.copy(alpha = 0.92f),
+                        topLeft = Offset((w - sq) / 2f, (h - sq) / 2f),
+                        size = Size(sq, sq),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(3f, 3f)
+                    )
+                }
+                TransportActionType.RESET -> {
+                    val stroke = 2.1.dp.toPx()
+                    val pad = 2.5.dp.toPx()
+                    val arcRect = androidx.compose.ui.geometry.Rect(pad, pad, w - pad, h - pad)
+                    drawArc(
+                        color = tintColor.copy(alpha = 0.92f),
+                        startAngle = -60f,
+                        sweepAngle = 285f,
+                        useCenter = false,
+                        topLeft = arcRect.topLeft,
+                        size = arcRect.size,
+                        style = Stroke(width = stroke, cap = StrokeCap.Round)
+                    )
+                    val tipX = w * 0.72f
+                    val tipY = h * 0.18f
+                    val arrowHead = Path().apply {
+                        moveTo(tipX, tipY - h * 0.10f)
+                        lineTo(tipX + w * 0.18f, tipY + h * 0.04f)
+                        lineTo(tipX - w * 0.02f, tipY + h * 0.14f)
+                        close()
+                    }
+                    drawPath(
+                        path = arrowHead,
+                        color = tintColor.copy(alpha = 0.92f)
                     )
                 }
             }
@@ -2234,1047 +2400,4 @@ private fun ImportTab(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Hình ảnh", color = p.softWhite, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                        InfoHintButton(
-                            title = "Hình ảnh",
-                            message = "Nhận diện chữ từ ảnh hoặc ảnh chụp màn hình bảng phân ca (kể cả ảnh chụp cắt một phần bảng).",
-                            onShowInfo = onShowInfo
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = { onPickImageOcr(targetMonth.year, targetMonth.monthValue) },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        Text("Chọn ảnh")
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SettingsTab(
-    repo: ScheduleRepository,
-    settings: AppSettings,
-    onShowInfo: (String, String) -> Unit,
-    onSave: (AppSettings) -> Unit,
-    onTestAlarm: () -> Unit,
-    onTestWatchNotification: () -> Unit,
-    onStartNapCountdown: (Int) -> Unit,
-    onCancelNapCountdown: () -> Unit,
-    onOpenDevicePermissionGuide: () -> Unit
-) {
-    val p = LocalGlassPalette.current
-    val nowMonth = YearMonth.now()
-    val monthMembers = remember(settings, nowMonth) {
-        settings.effectiveKipMembersForMonth(nowMonth).mapValues { (_, v) ->
-            cleanNames(v)
-        }.toMutableMap()
-    }
-    val otherRolesForNowMonth = remember(settings, nowMonth) {
-        settings.monthlyOtherRolesByKip[settings.monthKey(nowMonth)].orEmpty()
-    }
-
-    var alarmEnabled by remember(settings) { mutableStateOf(settings.alarmEnabled) }
-    var morningBefore by remember(settings) { mutableStateOf(settings.morningAlarmBeforeMin.toString()) }
-    var afternoonBefore by remember(settings) { mutableStateOf(settings.afternoonAlarmBeforeMin.toString()) }
-    var nightBefore by remember(settings) { mutableStateOf(settings.nightAlarmBeforeMin.toString()) }
-    var napMinutesInput by remember(settings) { mutableStateOf(settings.napCountdownMinutes.coerceIn(1, 180).toString()) }
-    var membersMap by remember(monthMembers) { mutableStateOf(monthMembers) }
-    var selectedTheme by remember(settings) { mutableStateOf(settings.resolvedTheme()) }
-    var autoRandomTheme by remember(settings) { mutableStateOf(settings.autoRandomThemeEnabled) }
-
-    var showThemePopup by remember { mutableStateOf(false) }
-    var showAlarmPopup by remember { mutableStateOf(false) }
-    var showWatchPopup by remember { mutableStateOf(false) }
-    var showCrewPopup by remember { mutableStateOf(false) }
-    var activeOtherRolesKip by remember { mutableStateOf<String?>(null) }
-
-    var customAlarms by remember(settings) { mutableStateOf(settings.customAlarms) }
-    var editingFreeAlarm by remember { mutableStateOf<CustomAlarmItem?>(null) }
-
-    var remainingNapSec by remember(settings.napCountdownEndEpochMs) {
-        val remMs = (settings.napCountdownEndEpochMs - System.currentTimeMillis()).coerceAtLeast(0L)
-        mutableStateOf(remMs / 1000L)
-    }
-    LaunchedEffect(settings.napCountdownEndEpochMs) {
-        while (settings.napCountdownEndEpochMs > 0L) {
-            val remSec = ((settings.napCountdownEndEpochMs - System.currentTimeMillis()).coerceAtLeast(0L)) / 1000L
-            remainingNapSec = remSec
-            if (remSec <= 0L) break
-            delay(1000L)
-        }
-        if (settings.napCountdownEndEpochMs <= 0L) remainingNapSec = 0L
-    }
-
-    fun buildUpdatedSettings(
-        themeOverride: GlassThemeId = selectedTheme,
-        autoRandomOverride: Boolean = autoRandomTheme,
-        alarmsOverride: List<CustomAlarmItem> = customAlarms,
-        napMinOverride: Int = napMinutesInput.toIntOrNull()?.coerceIn(1, 180) ?: settings.napCountdownMinutes
-    ): AppSettings {
-        val currentKey = settings.monthKey(nowMonth)
-        val normalizedMembers = membersMap.mapValues { (_, v) -> cleanNames(v) }
-        val updatedMonthlyMembers = settings.monthlyKipMembers.toMutableMap().apply {
-            put(currentKey, normalizedMembers)
-        }
-        return settings.copy(
-            themeId = themeOverride.name,
-            autoRandomThemeEnabled = autoRandomOverride,
-            alarmEnabled = alarmEnabled,
-            watchSyncEnabled = true,
-            watchAutoCallEnabled = false,
-            morningAlarmBeforeMin = morningBefore.toIntOrNull() ?: 60,
-            afternoonAlarmBeforeMin = afternoonBefore.toIntOrNull() ?: 60,
-            nightAlarmBeforeMin = nightBefore.toIntOrNull() ?: 60,
-            napCountdownMinutes = napMinOverride,
-            customAlarms = alarmsOverride,
-            kipMembers = normalizedMembers,
-            monthlyKipMembers = updatedMonthlyMembers
-        )
-    }
-
-    val settingsListState = rememberLazyListState()
-    LazyColumn(
-        state = settingsListState,
-        modifier = Modifier
-            .fillMaxSize()
-            .softVerticalFade(
-                showTopFade = settingsListState.canScrollBackward,
-                showBottomFade = settingsListState.canScrollForward,
-                topFade = UNIFORM_EDGE_FADE,
-                bottomFade = UNIFORM_EDGE_FADE
-            ),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Cài đặt",
-                    color = p.softWhite,
-                    fontSize = 23.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                InfoHintButton(
-                    title = "Cài đặt",
-                    message = "Chạm từng thẻ để mở cài đặt. Thiết bị: ${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} (Android ${Build.VERSION.RELEASE}).",
-                    onShowInfo = onShowInfo
-                )
-            }
-        }
-
-        item {
-            val tp = paletteFor(selectedTheme)
-            GlassPanel(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { showThemePopup = true },
-                cornerRadius = 22.dp
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Màu ánh phản chiếu", color = p.softWhite, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .size(12.dp)
-                                    .clip(CircleShape)
-                                    .background(Brush.linearGradient(listOf(tp.heroStart, tp.accent)))
-                            )
-                            Text(
-                                text = if (autoRandomTheme) "1 phút ▾" else "${selectedTheme.label} ▾",
-                                color = p.accent,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                    }
-                    InfoHintButton(
-                        title = "Màu ánh phản chiếu",
-                        message = "Chọn tông ánh sáng phản chiếu cho giao diện kính trong suốt hoặc bật tự động đổi màu mỗi 1 phút.",
-                        onShowInfo = onShowInfo
-                    )
-                }
-            }
-        }
-
-        item {
-            GlassPanel(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { showAlarmPopup = true },
-                cornerRadius = 22.dp
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Báo thức", color = p.softWhite, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                        Spacer(modifier = Modifier.height(4.dp))
-                        val napTag = if (remainingNapSec > 0L) {
-                            " • %02d:%02d".format(remainingNapSec / 60, remainingNapSec % 60)
-                        } else ""
-                        Text(
-                            text = "Sáng ${settings.morningAlarmBeforeMin}p • Chiều ${settings.afternoonAlarmBeforeMin}p • Khuya ${settings.nightAlarmBeforeMin}p$napTag ▾",
-                            color = p.mutedText,
-                            fontSize = 13.sp
-                        )
-                    }
-                    InfoHintButton(
-                        title = "Báo thức",
-                        message = "Cài đặt số phút báo trước từng ca, đếm ngược ngủ thêm và báo thức tự do theo ngày/giờ.",
-                        onShowInfo = onShowInfo
-                    )
-                }
-            }
-        }
-
-        item {
-            GlassPanel(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { showWatchPopup = true },
-                cornerRadius = 22.dp
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Rung đồng hồ", color = p.softWhite, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "Đang bật ▾",
-                            color = p.accent,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                    InfoHintButton(
-                        title = "Rung đồng hồ",
-                        message = "Luôn đẩy thông báo rung sang đồng hồ thông minh (Huawei Watch GT 6 Pro, Garmin, Xiaomi, Samsung...). Có thể mở Quyền chạy ngầm của máy.",
-                        onShowInfo = onShowInfo
-                    )
-                }
-            }
-        }
-
-        item {
-            val currentCrew = membersMap[settings.selectedKip].orEmpty()
-            GlassPanel(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { showCrewPopup = true },
-                cornerRadius = 22.dp
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Nhân sự trực ca",
-                            color = p.softWhite,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 16.sp
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = currentCrew.ifBlank { "Chưa cập nhật" },
-                            color = p.mutedText,
-                            fontSize = 13.sp,
-                            maxLines = 1
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    InfoHintButton(
-                        title = "Nhân sự trực ca",
-                        message = "Cập nhật tự động theo file lịch từng tháng. Chạm để xem hoặc sửa nhân sự và chức danh khác.",
-                        onShowInfo = onShowInfo
-                    )
-                }
-            }
-        }
-    }
-
-    if (showThemePopup) {
-        BouncyGlassDialog(onDismissRequest = { showThemePopup = false }) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Màu ánh phản chiếu", color = p.softWhite, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    GlassThemeId.entries.chunked(2).forEachIndexed { rowIndex, rowItems ->
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            rowItems.forEach { t ->
-                                val tp = paletteFor(t)
-                                val active = !autoRandomTheme && t == selectedTheme
-                                Row(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(if (active) tp.heroStart.copy(alpha = 0.34f) else Color.White.copy(alpha = 0.08f))
-                                        .border(
-                                            width = if (active) 1.5.dp else 1.dp,
-                                            color = if (active) tp.accent else Color.White.copy(alpha = 0.20f),
-                                            shape = RoundedCornerShape(14.dp)
-                                        )
-                                        .clickable {
-                                            selectedTheme = t
-                                            autoRandomTheme = false
-                                            onSave(buildUpdatedSettings(themeOverride = t, autoRandomOverride = false))
-                                            showThemePopup = false
-                                        }
-                                        .padding(horizontal = 10.dp, vertical = 11.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(16.dp)
-                                            .clip(CircleShape)
-                                            .background(Brush.linearGradient(listOf(tp.heroStart, tp.accent))),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        if (active) Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(11.dp))
-                                    }
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(t.label, color = p.softWhite, fontSize = 12.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal, maxLines = 1)
-                                }
-                            }
-                            if (rowIndex == GlassThemeId.entries.chunked(2).lastIndex) {
-                                Row(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(if (autoRandomTheme) p.accent.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.08f))
-                                        .border(
-                                            width = if (autoRandomTheme) 1.5.dp else 1.dp,
-                                            color = if (autoRandomTheme) p.accent else Color.White.copy(alpha = 0.20f),
-                                            shape = RoundedCornerShape(14.dp)
-                                        )
-                                        .clickable {
-                                            autoRandomTheme = !autoRandomTheme
-                                            onSave(buildUpdatedSettings(autoRandomOverride = autoRandomTheme))
-                                        }
-                                        .padding(horizontal = 10.dp, vertical = 11.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Row(
-                                        modifier = Modifier.weight(1f),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(16.dp)
-                                                .clip(CircleShape)
-                                                .background(
-                                                    Brush.linearGradient(
-                                                        listOf(
-                                                            Color(0xFF38BDF8),
-                                                            Color(0xFFA855F7),
-                                                            Color(0xFFFACC15)
-                                                        )
-                                                    )
-                                                ),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            if (autoRandomTheme) {
-                                                Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(11.dp))
-                                            }
-                                        }
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = "1 phút",
-                                            color = p.softWhite,
-                                            fontSize = 12.sp,
-                                            fontWeight = if (autoRandomTheme) FontWeight.Bold else FontWeight.Normal,
-                                            maxLines = 1
-                                        )
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .width(26.dp)
-                                            .height(15.dp)
-                                            .clip(CircleShape)
-                                            .background(if (autoRandomTheme) p.accent else Color.White.copy(alpha = 0.22f))
-                                            .padding(2.dp)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(11.dp)
-                                                .clip(CircleShape)
-                                                .background(if (autoRandomTheme) Color(0xFF07101F) else Color.White)
-                                                .align(if (autoRandomTheme) Alignment.CenterEnd else Alignment.CenterStart)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                DialogActionBar(
-                    dismissLabel = "Đóng",
-                    onDismiss = { showThemePopup = false }
-                )
-            }
-        }
-    }
-
-    if (showAlarmPopup) {
-        BouncyGlassDialog(onDismissRequest = { showAlarmPopup = false }) {
-            val alarmScroll = rememberScrollState()
-            val dateShortFmt = DateTimeFormatter.ofPattern("dd/MM/yyyy")
-            Column(
-                modifier = Modifier
-                    .softVerticalFade(
-                        showTopFade = alarmScroll.value > 0,
-                        showBottomFade = alarmScroll.value < alarmScroll.maxValue,
-                        topFade = UNIFORM_EDGE_FADE,
-                        bottomFade = UNIFORM_EDGE_FADE
-                    )
-                    .verticalScroll(alarmScroll),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Báo thức",
-                        color = p.softWhite,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(
-                                    if (alarmEnabled) p.accent.copy(alpha = 0.25f)
-                                    else Color.White.copy(alpha = 0.08f)
-                                )
-                                .border(
-                                    1.dp,
-                                    if (alarmEnabled) p.accent else Color.White.copy(alpha = 0.22f),
-                                    RoundedCornerShape(10.dp)
-                                )
-                                .clickable { alarmEnabled = !alarmEnabled }
-                                .padding(horizontal = 10.dp, vertical = 4.dp)
-                        ) {
-                            Text(
-                                text = if (alarmEnabled) "Bật" else "Tắt",
-                                color = p.softWhite,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        InfoHintButton(
-                            title = "Báo thức",
-                            message = "Đặt số phút báo trước từng ca, đếm ngược ngủ thêm và báo thức tự do theo ngày/giờ (dùng nhắc ngày đi làm hành chính bù công).",
-                            onShowInfo = onShowInfo
-                        )
-                    }
-                }
-
-                OutlinedTextField(
-                    value = morningBefore,
-                    onValueChange = { updated -> morningBefore = updated.filter { ch -> ch.isDigit() }.take(3) },
-                    label = { Text("Ca Sáng • báo trước") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = afternoonBefore,
-                    onValueChange = { updated -> afternoonBefore = updated.filter { ch -> ch.isDigit() }.take(3) },
-                    label = { Text("Ca Chiều • báo trước") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = nightBefore,
-                    onValueChange = { updated -> nightBefore = updated.filter { ch -> ch.isDigit() }.take(3) },
-                    label = { Text("Ca Khuya • báo trước") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color.White.copy(alpha = 0.07f))
-                        .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(14.dp))
-                        .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = if (remainingNapSec > 0L) {
-                            "Ngủ thêm • %02d:%02d".format(remainingNapSec / 60, remainingNapSec % 60)
-                        } else {
-                            "Ngủ thêm"
-                        },
-                        color = p.highlightYellow,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedTextField(
-                            value = napMinutesInput,
-                            onValueChange = { updated -> napMinutesInput = updated.filter { ch -> ch.isDigit() }.take(3) },
-                            label = { Text("Phút") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(p.highlightYellow.copy(alpha = 0.24f))
-                                .border(1.dp, p.highlightYellow, RoundedCornerShape(12.dp))
-                                .clickable {
-                                    val mins = napMinutesInput.toIntOrNull()?.coerceIn(1, 180) ?: 15
-                                    napMinutesInput = mins.toString()
-                                    onSave(buildUpdatedSettings(napMinOverride = mins))
-                                    showAlarmPopup = false
-                                    onStartNapCountdown(mins)
-                                }
-                                .padding(horizontal = 12.dp, vertical = 10.dp)
-                        ) {
-                            Text(
-                                text = "Bắt đầu",
-                                color = p.highlightYellow,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        if (remainingNapSec > 0L) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(Color(0xFFEF4444).copy(alpha = 0.24f))
-                                    .border(1.dp, Color(0xFFEF4444), RoundedCornerShape(12.dp))
-                                    .clickable { onCancelNapCountdown() }
-                                    .padding(horizontal = 10.dp, vertical = 10.dp)
-                            ) {
-                                Text("Hủy", color = Color(0xFFFCA5A5), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                }
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color.White.copy(alpha = 0.06f))
-                        .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(14.dp))
-                        .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Báo thức tự do",
-                            color = p.softWhite,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(p.accent.copy(alpha = 0.24f))
-                                .border(1.dp, p.accent.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
-                                .clickable {
-                                    val newItem = CustomAlarmItem(
-                                        id = UUID.randomUUID().toString(),
-                                        hour = 6,
-                                        minute = 0,
-                                        label = "",
-                                        targetDate = LocalDate.now().toString(),
-                                        repeatDaily = false,
-                                        enabled = true
-                                    )
-                                    customAlarms = customAlarms + newItem
-                                    editingFreeAlarm = newItem
-                                }
-                                .padding(horizontal = 10.dp, vertical = 5.dp)
-                        ) {
-                            Text("+ Thêm giờ", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-
-                    customAlarms.forEach { item ->
-                        val parsedDate = item.targetDate?.let {
-                            try { LocalDate.parse(it) } catch (_: Exception) { null }
-                        }
-                        val topDateTimeText = if (parsedDate != null) {
-                            "%02d:%02d • ${parsedDate.format(dateShortFmt)}".format(item.hour, item.minute)
-                        } else {
-                            "%02d:%02d".format(item.hour, item.minute)
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color.White.copy(alpha = 0.08f))
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clickable { editingFreeAlarm = item },
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(
-                                    text = topDateTimeText,
-                                    color = p.highlightYellow,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                if (item.label.isNotBlank()) {
-                                    Text(
-                                        text = item.label,
-                                        color = p.softWhite,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .background(Color(0xFFEF4444).copy(alpha = 0.20f))
-                                    .border(1.dp, Color(0xFFEF4444).copy(alpha = 0.6f), RoundedCornerShape(9.dp))
-                                    .clickable {
-                                        customAlarms = customAlarms.filterNot { it.id == item.id }
-                                    }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                            ) {
-                                Text("Xóa", color = Color(0xFFFCA5A5), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                }
-
-                DialogActionBar(
-                    primaryLabel = "Lưu",
-                    onPrimary = {
-                        onSave(buildUpdatedSettings())
-                        showAlarmPopup = false
-                    },
-                    secondaryLabel = "Thử chuông",
-                    onSecondary = {
-                        onSave(buildUpdatedSettings())
-                        showAlarmPopup = false
-                        onTestAlarm()
-                    },
-                    dismissLabel = "Đóng",
-                    onDismiss = { showAlarmPopup = false }
-                )
-            }
-        }
-    }
-
-    editingFreeAlarm?.let { target ->
-        val initialDate = target.targetDate?.let {
-            try { LocalDate.parse(it) } catch (_: Exception) { LocalDate.now() }
-        } ?: LocalDate.now()
-
-        var pickedDate by remember(target.id) { mutableStateOf(initialDate) }
-        var hText by remember(target.id) { mutableStateOf(target.hour.toString().padStart(2, '0')) }
-        var mText by remember(target.id) { mutableStateOf(target.minute.toString().padStart(2, '0')) }
-        var labelText by remember(target.id) { mutableStateOf(target.label) }
-        val pickerDateFmt = DateTimeFormatter.ofPattern("dd/MM/yyyy")
-
-        BouncyGlassDialog(onDismissRequest = { editingFreeAlarm = null }) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Báo thức tự do", color = p.softWhite, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color.White.copy(alpha = 0.08f))
-                        .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(12.dp))
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(onClick = { pickedDate = pickedDate.minusDays(1) }, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.KeyboardArrowLeft, contentDescription = null, tint = p.softWhite)
-                    }
-                    Text(
-                        text = pickedDate.format(pickerDateFmt),
-                        color = p.highlightYellow,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    IconButton(onClick = { pickedDate = pickedDate.plusDays(1) }, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.KeyboardArrowRight, contentDescription = null, tint = p.softWhite)
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = hText,
-                        onValueChange = { updated -> hText = updated.filter { ch -> ch.isDigit() }.take(2) },
-                        label = { Text("Giờ") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = mText,
-                        onValueChange = { updated -> mText = updated.filter { ch -> ch.isDigit() }.take(2) },
-                        label = { Text("Phút") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                OutlinedTextField(
-                    value = labelText,
-                    onValueChange = { updated -> labelText = updated.take(50) },
-                    label = { Text("Nội dung") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                DialogActionBar(
-                    primaryLabel = "Xong",
-                    onPrimary = {
-                        val validH = (hText.toIntOrNull() ?: target.hour).coerceIn(0, 23)
-                        val validM = (mText.toIntOrNull() ?: target.minute).coerceIn(0, 59)
-                        val updatedItem = target.copy(
-                            hour = validH,
-                            minute = validM,
-                            targetDate = pickedDate.toString(),
-                            label = labelText.trim()
-                        )
-                        customAlarms = customAlarms.map { if (it.id == target.id) updatedItem else it }
-                        editingFreeAlarm = null
-                    },
-                    dismissLabel = "Hủy",
-                    onDismiss = { editingFreeAlarm = null }
-                )
-            }
-        }
-    }
-
-    if (showWatchPopup) {
-        BouncyGlassDialog(onDismissRequest = { showWatchPopup = false }) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Rung đồng hồ",
-                        color = p.softWhite,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    InfoHintButton(
-                        title = "Rung đồng hồ",
-                        message = "Tính năng đẩy rung đồng hồ luôn bật để bảo đảm an toàn báo thức. Có thể mở Quyền chạy ngầm theo hãng ${Build.MANUFACTURER}.",
-                        onShowInfo = onShowInfo
-                    )
-                }
-
-                OutlinedButton(
-                    onClick = onOpenDevicePermissionGuide,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text(
-                        text = "Quyền chạy ngầm",
-                        color = p.accent,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                DialogActionBar(
-                    primaryLabel = "Thử rung",
-                    onPrimary = {
-                        onSave(buildUpdatedSettings())
-                        showWatchPopup = false
-                        onTestWatchNotification()
-                    },
-                    dismissLabel = "Đóng",
-                    onDismiss = {
-                        onSave(buildUpdatedSettings())
-                        showWatchPopup = false
-                    }
-                )
-            }
-        }
-    }
-
-    if (showCrewPopup) {
-        BouncyGlassDialog(onDismissRequest = { showCrewPopup = false }) {
-            val crewScroll = rememberScrollState()
-            Column(
-                modifier = Modifier
-                    .softVerticalFade(
-                        showTopFade = crewScroll.value > 0,
-                        showBottomFade = crewScroll.value < crewScroll.maxValue,
-                        topFade = UNIFORM_EDGE_FADE,
-                        bottomFade = UNIFORM_EDGE_FADE
-                    )
-                    .verticalScroll(crewScroll),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = "Nhân sự trực ca",
-                    color = p.softWhite,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                DefaultScheduleData.ALL_KIPS.forEach { kip ->
-                    var text by remember(membersMap, kip) {
-                        mutableStateOf(cleanNames(membersMap[kip].orEmpty()))
-                    }
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedTextField(
-                            value = text,
-                            onValueChange = { updatedText ->
-                                text = updatedText
-                                val nextMap = membersMap.toMutableMap().apply { put(kip, updatedText) }
-                                membersMap = nextMap
-                            },
-                            label = { Text("Kíp $kip") },
-                            modifier = Modifier.fillMaxWidth(),
-                            maxLines = 3
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(p.accent.copy(alpha = 0.22f))
-                                    .border(1.dp, p.accent.copy(alpha = 0.72f), RoundedCornerShape(10.dp))
-                                    .clickable { activeOtherRolesKip = kip }
-                                    .padding(horizontal = 10.dp, vertical = 5.dp)
-                            ) {
-                                Text(
-                                    text = "Nhân Sự Khác",
-                                    color = p.softWhite,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1
-                                )
-                            }
-                        }
-                    }
-                }
-                DialogActionBar(
-                    primaryLabel = "Lưu",
-                    onPrimary = {
-                        membersMap = membersMap.mapValues { (_, v) -> cleanNames(v) }.toMutableMap()
-                        onSave(buildUpdatedSettings())
-                        showCrewPopup = false
-                    },
-                    dismissLabel = "Hủy",
-                    onDismiss = { showCrewPopup = false }
-                )
-            }
-        }
-    }
-
-    activeOtherRolesKip?.let { targetKip ->
-        val normalizedKip = targetKip.trim().uppercase()
-        OtherRolesDialog(
-            kip = normalizedKip,
-            roles = otherRolesForNowMonth[normalizedKip].orEmpty(),
-            onDismiss = { activeOtherRolesKip = null }
-        )
-    }
-}
-
-@Composable
-private fun BouncyGlassDialog(
-    onDismissRequest: () -> Unit,
-    content: @Composable () -> Unit
-) {
-    val p = LocalGlassPalette.current
-    Dialog(onDismissRequest = onDismissRequest) {
-        val dialogWindowProvider = LocalView.current.parent as? DialogWindowProvider
-        SideEffect {
-            dialogWindowProvider?.window?.let { win ->
-                win.setDimAmount(0.45f)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    win.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                    win.attributes = win.attributes.apply {
-                        blurBehindRadius = 48
-                    }
-                }
-            }
-        }
-
-        var visible by remember { mutableStateOf(false) }
-        LaunchedEffect(Unit) { visible = true }
-
-        val scale by animateFloatAsState(
-            targetValue = if (visible) 1f else 0.72f,
-            animationSpec = spring(
-                dampingRatio = Spring.DampingRatioMediumBouncy,
-                stiffness = Spring.StiffnessMediumLow
-            ),
-            label = "popup_scale"
-        )
-        val alpha by animateFloatAsState(
-            targetValue = if (visible) 1f else 0f,
-            animationSpec = spring(stiffness = Spring.StiffnessMedium),
-            label = "popup_alpha"
-        )
-
-        val frostedTint = Brush.verticalGradient(
-            colors = listOf(
-                Color(0xFF101726).copy(alpha = 0.87f),
-                p.reflectionPrimary.copy(alpha = 0.14f),
-                Color(0xFF0B101C).copy(alpha = 0.92f)
-            )
-        )
-
-        GlassPanel(
-            modifier = Modifier
-                .fillMaxWidth()
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                    this.alpha = alpha
-                }
-                .clip(RoundedCornerShape(26.dp))
-                .background(frostedTint),
-            cornerRadius = 26.dp,
-            alphaBoost = 0.16f
-        ) {
-            Box(modifier = Modifier.padding(20.dp)) {
-                content()
-            }
-        }
-    }
-}
-
-@Composable
-private fun InfoHintButton(
-    title: String,
-    message: String,
-    onShowInfo: (String, String) -> Unit
-) {
-    val p = LocalGlassPalette.current
-    Box(
-        modifier = Modifier
-            .size(24.dp)
-            .clip(CircleShape)
-            .background(Color.White.copy(alpha = 0.10f))
-            .border(1.dp, p.accent.copy(alpha = 0.55f), CircleShape)
-            .clickable { onShowInfo(title, message) },
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = "i",
-            color = p.accent,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold
-        )
-    }
-}
-
-private fun vietnameseWeekday(dayOfWeek: DayOfWeek): String = when (dayOfWeek) {
-    DayOfWeek.MONDAY -> "Thứ 2"
-    DayOfWeek.TUESDAY -> "Thứ 3"
-    DayOfWeek.WEDNESDAY -> "Thứ 4"
-    DayOfWeek.THURSDAY -> "Thứ 5"
-    DayOfWeek.FRIDAY -> "Thứ 6"
-    DayOfWeek.SATURDAY -> "Thứ 7"
-    DayOfWeek.SUNDAY -> "Chủ nhật"
-}
-
-private fun vietnameseShortWeekday(dayOfWeek: DayOfWeek): String = when (dayOfWeek) {
-    DayOfWeek.MONDAY -> "T2"
-    DayOfWeek.TUESDAY -> "T3"
-    DayOfWeek.WEDNESDAY -> "T4"
-    DayOfWeek.THURSDAY -> "T5"
-    DayOfWeek.FRIDAY -> "T6"
-    DayOfWeek.SATURDAY -> "T7"
-    DayOfWeek.SUNDAY -> "CN"
-}
-
-private fun Modifier.softVerticalFade(
-    showTopFade: Boolean = true,
-    showBottomFade: Boolean = true,
-    topFade: Dp = UNIFORM_EDGE_FADE,
-    bottomFade: Dp = UNIFORM_EDGE_FADE
-): Modifier = this
-    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-    .drawWithContent {
-        drawContent()
-        val h = size.height
-        val topPx = if (showTopFade) topFade.toPx() else 0f
-        val bottomPx = if (showBottomFade) bottomFade.toPx() else 0f
-        if (h > topPx + bottomPx && (topPx > 0f || bottomPx > 0f)) {
-            val topStop = (topPx / h).coerceIn(0f, 0.30f)
-            val bottomStop = ((h - bottomPx) / h).coerceIn(0.70f, 1f)
-            val stops = buildList {
-                if (topPx > 0f) {
-                    add(0.0f to Color.Transparent)
-                    add(topStop to Color.Black)
-                } else {
-                    add(0.0f to Color.Black)
-                }
-                if (bottomPx > 0f) {
-                    add(bottomStop to Color.Black)
-                    add(1.0f to Color.Transparent)
-                } else {
-                    add(1.0f to Color.Black)
-                }
-            }.toTypedArray()
-            drawRect(
-                brush = Brush.verticalGradient(*stops),
-                blendMode = BlendMode.DstIn
-            )
-        }
-    }
+                        verticalAlignment = Alignment
