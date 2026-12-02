@@ -33,7 +33,6 @@ import com.trucca.alarm.data.ScheduleRepository
 import com.trucca.alarm.model.AppSettings
 import com.trucca.alarm.model.DaySchedule
 import com.trucca.alarm.model.GlassThemeId
-import com.trucca.alarm.model.RolePersonnelEntry
 import com.trucca.alarm.parser.OfficeScheduleParser
 import com.trucca.alarm.ui.MainScreen
 import com.trucca.alarm.ui.theme.TrucCaTheme
@@ -258,7 +257,6 @@ class MainActivity : ComponentActivity() {
         applyParsedImportResult(
             schedules = result.schedules,
             kipMembers = result.kipMembers,
-            otherRolesByKip = result.otherRolesByKip,
             summaryText = result.summary
         )
     }
@@ -283,7 +281,6 @@ class MainActivity : ComponentActivity() {
 
                 var bestSchedules = emptyList<DaySchedule>()
                 var bestMembers = emptyMap<String, String>()
-                var bestOtherRoles = emptyMap<String, List<RolePersonnelEntry>>()
                 var matchedPage = -1
 
                 pfd.use { descriptor ->
@@ -308,9 +305,6 @@ class MainActivity : ComponentActivity() {
                                 if (parsed.kipMembers.size > bestMembers.size) {
                                     bestMembers = parsed.kipMembers
                                 }
-                                if (parsed.otherRolesByKip.size > bestOtherRoles.size) {
-                                    bestOtherRoles = parsed.otherRolesByKip
-                                }
                                 if (parsed.schedules.size > bestSchedules.size) {
                                     bestSchedules = parsed.schedules
                                     matchedPage = pageIndex + 1
@@ -324,12 +318,11 @@ class MainActivity : ComponentActivity() {
                 }
 
                 withContext(Dispatchers.Main) {
-                    if (bestSchedules.isNotEmpty() || bestMembers.isNotEmpty() || bestOtherRoles.isNotEmpty()) {
+                    if (bestSchedules.isNotEmpty() || bestMembers.isNotEmpty()) {
                         val crewNote = if (bestMembers.isNotEmpty()) " (kèm nhân sự ${bestMembers.size} kíp)" else ""
                         applyParsedImportResult(
                             schedules = bestSchedules,
                             kipMembers = bestMembers,
-                            otherRolesByKip = bestOtherRoles,
                             summaryText = "Đã đọc được ${bestSchedules.size} ngày trực từ trang $matchedPage file PDF cho tháng %02d/%04d$crewNote.".format(pendingMonth, pendingYear)
                         )
                     } else {
@@ -355,11 +348,10 @@ class MainActivity : ComponentActivity() {
                         targetYear = pendingYear,
                         targetMonth = pendingMonth
                     )
-                    if (result.schedules.isNotEmpty() || result.kipMembers.isNotEmpty() || result.otherRolesByKip.isNotEmpty()) {
+                    if (result.schedules.isNotEmpty() || result.kipMembers.isNotEmpty()) {
                         applyParsedImportResult(
                             schedules = result.schedules,
                             kipMembers = result.kipMembers,
-                            otherRolesByKip = result.otherRolesByKip,
                             summaryText = "${result.summary} Hãy mở tab Lịch tháng để rà soát lại."
                         )
                     } else {
@@ -377,18 +369,12 @@ class MainActivity : ComponentActivity() {
     private fun applyParsedImportResult(
         schedules: List<DaySchedule>,
         kipMembers: Map<String, String>,
-        otherRolesByKip: Map<String, List<RolePersonnelEntry>>,
         summaryText: String
     ) {
-        if (schedules.isNotEmpty() || kipMembers.isNotEmpty() || otherRolesByKip.isNotEmpty()) {
+        if (schedules.isNotEmpty() || kipMembers.isNotEmpty()) {
             val ym = YearMonth.of(pendingYear, pendingMonth)
             if (kipMembers.isNotEmpty()) {
                 repo.upsertMonthlyKipMembers(ym, kipMembers)
-            }
-            if (otherRolesByKip.isNotEmpty()) {
-                repo.upsertMonthlyOtherRoles(ym, otherRolesByKip)
-            }
-            if (kipMembers.isNotEmpty() || otherRolesByKip.isNotEmpty()) {
                 appSettings = repo.getSettings()
             }
             if (schedules.isNotEmpty()) {
