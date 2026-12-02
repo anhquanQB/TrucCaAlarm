@@ -35,7 +35,7 @@ data class CustomAlarmItem(
 )
 
 data class DaySchedule(
-    val date: String, // YYYY-MM-DD
+    val date: String,
     val morningKip: String,
     val afternoonKip: String,
     val nightKip: String,
