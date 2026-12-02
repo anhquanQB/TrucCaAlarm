@@ -33,6 +33,7 @@ import com.trucca.alarm.data.ScheduleRepository
 import com.trucca.alarm.model.AppSettings
 import com.trucca.alarm.model.DaySchedule
 import com.trucca.alarm.model.GlassThemeId
+import com.trucca.alarm.model.RolePersonnelEntry
 import com.trucca.alarm.parser.OfficeScheduleParser
 import com.trucca.alarm.ui.MainScreen
 import com.trucca.alarm.ui.theme.TrucCaTheme
@@ -121,14 +122,11 @@ class MainActivity : ComponentActivity() {
                             val count = ShiftAlarmScheduler.rescheduleAll(this)
                             ShiftWidgetProvider.updateAllWidgets(this)
                             val activeKipNow = persisted.effectiveKipForMonth(YearMonth.now())
-                            statusMessage = if (persisted.alarmEnabled) {
-                                "Đã lưu cài đặt Kíp $activeKipNow và lên lịch $count báo thức sắp tới."
-                            } else {
-                                "Đã lưu cài đặt Kíp $activeKipNow (báo thức đang tắt)."
-                            }
+                            statusMessage = "Đã lưu cài đặt Kíp $activeKipNow và lên lịch $count báo thức sắp tới."
                         }
                     },
                     onSchedulesUpdated = {
+                        appSettings = repo.getSettings()
                         val count = ShiftAlarmScheduler.rescheduleAll(this)
                         ShiftWidgetProvider.updateAllWidgets(this)
                         statusMessage = "Đã cập nhật lịch trực và đồng bộ $count báo thức."
@@ -155,14 +153,14 @@ class MainActivity : ComponentActivity() {
                     onTestAlarm = {
                         ShiftAlarmScheduler.warmUpWatchService(this)
                         ShiftAlarmScheduler.scheduleTestAlarm(this, 5)
-                        statusMessage = "Báo thức thử nghiệm sẽ kêu sau 5 giây và đồng bộ sang đồng hồ."
+                        statusMessage = "Báo thức THỬ CHUÔNG sẽ kêu sau 5 giây và đồng bộ sang đồng hồ."
                     },
                     onTestWatchNotification = {
                         ShiftAlarmScheduler.warmUpWatchService(this)
                         val kip = appSettings.effectiveKipForMonth(YearMonth.now())
                         val members = appSettings.effectiveKipMembersForMonth(YearMonth.now())[kip].orEmpty()
                         WatchNotifier.sendTestWatchNotification(this, kip, members)
-                        statusMessage = "Đã gửi thông báo thử sang đồng hồ."
+                        statusMessage = "Đã gửi thông báo THỬ CHUÔNG sang đồng hồ."
                     },
                     onStartNapCountdown = { minutes ->
                         ShiftAlarmScheduler.warmUpWatchService(this)
@@ -230,11 +228,6 @@ class MainActivity : ComponentActivity() {
                 needed.add(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CALL_PHONE)
-            != PackageManager.PERMISSION_GRANTED
-        ) {
-            needed.add(Manifest.permission.CALL_PHONE)
-        }
         if (needed.isNotEmpty()) {
             multiplePermissionsLauncher.launch(needed.toTypedArray())
         }
@@ -257,6 +250,7 @@ class MainActivity : ComponentActivity() {
         applyParsedImportResult(
             schedules = result.schedules,
             kipMembers = result.kipMembers,
+            otherRolesByKip = result.otherRolesByKip,
             summaryText = result.summary
         )
     }
@@ -281,6 +275,7 @@ class MainActivity : ComponentActivity() {
 
                 var bestSchedules = emptyList<DaySchedule>()
                 var bestMembers = emptyMap<String, String>()
+                var bestOtherRoles = emptyMap<String, List<RolePersonnelEntry>>()
                 var matchedPage = -1
 
                 pfd.use { descriptor ->
@@ -305,6 +300,9 @@ class MainActivity : ComponentActivity() {
                                 if (parsed.kipMembers.size > bestMembers.size) {
                                     bestMembers = parsed.kipMembers
                                 }
+                                if (parsed.otherRolesByKip.size > bestOtherRoles.size) {
+                                    bestOtherRoles = parsed.otherRolesByKip
+                                }
                                 if (parsed.schedules.size > bestSchedules.size) {
                                     bestSchedules = parsed.schedules
                                     matchedPage = pageIndex + 1
@@ -318,11 +316,12 @@ class MainActivity : ComponentActivity() {
                 }
 
                 withContext(Dispatchers.Main) {
-                    if (bestSchedules.isNotEmpty() || bestMembers.isNotEmpty()) {
+                    if (bestSchedules.isNotEmpty() || bestMembers.isNotEmpty() || bestOtherRoles.isNotEmpty()) {
                         val crewNote = if (bestMembers.isNotEmpty()) " (kèm nhân sự ${bestMembers.size} kíp)" else ""
                         applyParsedImportResult(
                             schedules = bestSchedules,
                             kipMembers = bestMembers,
+                            otherRolesByKip = bestOtherRoles,
                             summaryText = "Đã đọc được ${bestSchedules.size} ngày trực từ trang $matchedPage file PDF cho tháng %02d/%04d$crewNote.".format(pendingMonth, pendingYear)
                         )
                     } else {
@@ -348,10 +347,11 @@ class MainActivity : ComponentActivity() {
                         targetYear = pendingYear,
                         targetMonth = pendingMonth
                     )
-                    if (result.schedules.isNotEmpty() || result.kipMembers.isNotEmpty()) {
+                    if (result.schedules.isNotEmpty() || result.kipMembers.isNotEmpty() || result.otherRolesByKip.isNotEmpty()) {
                         applyParsedImportResult(
                             schedules = result.schedules,
                             kipMembers = result.kipMembers,
+                            otherRolesByKip = result.otherRolesByKip,
                             summaryText = "${result.summary} Hãy mở tab Lịch tháng để rà soát lại."
                         )
                     } else {
@@ -369,12 +369,18 @@ class MainActivity : ComponentActivity() {
     private fun applyParsedImportResult(
         schedules: List<DaySchedule>,
         kipMembers: Map<String, String>,
+        otherRolesByKip: Map<String, List<RolePersonnelEntry>>,
         summaryText: String
     ) {
-        if (schedules.isNotEmpty() || kipMembers.isNotEmpty()) {
+        if (schedules.isNotEmpty() || kipMembers.isNotEmpty() || otherRolesByKip.isNotEmpty()) {
             val ym = YearMonth.of(pendingYear, pendingMonth)
             if (kipMembers.isNotEmpty()) {
                 repo.upsertMonthlyKipMembers(ym, kipMembers)
+            }
+            if (otherRolesByKip.isNotEmpty()) {
+                repo.upsertMonthlyOtherRoles(ym, otherRolesByKip)
+            }
+            if (kipMembers.isNotEmpty() || otherRolesByKip.isNotEmpty()) {
                 appSettings = repo.getSettings()
             }
             if (schedules.isNotEmpty()) {
