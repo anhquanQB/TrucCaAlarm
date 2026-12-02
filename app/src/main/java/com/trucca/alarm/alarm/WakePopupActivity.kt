@@ -93,8 +93,8 @@ class WakePopupActivity : ComponentActivity() {
     }
 
     private fun bindIntentText(sourceIntent: Intent?) {
-        val title = sourceIntent?.getStringExtra(AlarmService.EXTRA_TITLE) ?: "BÁO THỨC CA TRỰC"
-        val detail = sourceIntent?.getStringExtra(AlarmService.EXTRA_DETAIL) ?: ""
+        val title = sourceIntent?.getStringExtra(AlarmService.EXTRA_TITLE)?.ifBlank { "Báo thức" } ?: "Báo thức"
+        val detail = sourceIntent?.getStringExtra(AlarmService.EXTRA_DETAIL)?.trim().orEmpty()
         findViewById<TextView>(R.id.tvPopupTitle).text =
             if (detail.isNotBlank()) "$title\n$detail" else title
     }
