@@ -1,413 +1,212 @@
-package com.trucca.alarm
+package com.trucca.alarm.alarm
 
-import android.Manifest
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Color as AndroidColor
-import android.graphics.pdf.PdfRenderer
-import android.net.Uri
 import android.os.Build
-import android.os.Bundle
-import android.provider.OpenableColumns
-import android.provider.Settings
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.lifecycleScope
-import com.google.android.gms.tasks.Tasks
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.latin.TextRecognizerOptions
-import com.trucca.alarm.alarm.ShiftAlarmScheduler
-import com.trucca.alarm.alarm.WatchNotifier
+import com.trucca.alarm.MainActivity
 import com.trucca.alarm.data.ScheduleRepository
-import com.trucca.alarm.model.AppSettings
-import com.trucca.alarm.model.DaySchedule
-import com.trucca.alarm.model.GlassThemeId
-import com.trucca.alarm.model.RolePersonnelEntry
-import com.trucca.alarm.parser.OfficeScheduleParser
-import com.trucca.alarm.ui.MainScreen
-import com.trucca.alarm.ui.theme.TrucCaTheme
-import com.trucca.alarm.widget.ShiftWidgetProvider
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import com.trucca.alarm.model.LunarCalendarUtil
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.YearMonth
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
-class MainActivity : ComponentActivity() {
+object ShiftAlarmScheduler {
 
-    private lateinit var repo: ScheduleRepository
-    private var appSettings by mutableStateOf(AppSettings())
-    private var statusMessage by mutableStateOf<String?>(null)
-    private var pendingYear = 2026
-    private var pendingMonth = 12
+    private const val MAX_SCHEDULED_ALARMS = 20
+    private const val BASE_REQUEST_CODE = 5000
+    private const val TEST_REQUEST_CODE = 9999
 
-    private val multiplePermissionsLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
-
-    private val documentPickerLauncher =
-        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-            if (uri != null) handleDocumentImport(uri)
+    fun warmUpWatchService(context: Context) {
+        val intent = Intent(context, AlarmService::class.java).apply {
+            action = AlarmService.ACTION_WARMUP_WATCH
         }
-
-    private val imagePickerLauncher =
-        registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
-            if (uri != null) handleImageOcrImport(uri)
-        }
-
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        repo = ScheduleRepository(this)
-        appSettings = repo.getSettings()
-
-        requestNeededPermissions()
-        WatchNotifier.ensureChannel(this)
-        ShiftAlarmScheduler.warmUpWatchService(this)
-        ShiftAlarmScheduler.rescheduleAll(this)
-        ShiftWidgetProvider.updateAllWidgets(this)
-
-        setContent {
-            var activeTheme by remember(appSettings.themeId, appSettings.autoRandomThemeEnabled) {
-                mutableStateOf(appSettings.resolvedTheme())
-            }
-
-            LaunchedEffect(appSettings.autoRandomThemeEnabled) {
-                if (appSettings.autoRandomThemeEnabled) {
-                    val bag = mutableListOf<GlassThemeId>()
-                    var lastTheme = activeTheme
-                    while (true) {
-                        delay(60_000L)
-                        if (bag.isEmpty()) {
-                            bag.addAll(GlassThemeId.entries.shuffled())
-                            if (bag.size > 1 && bag.first() == lastTheme) {
-                                val first = bag.removeAt(0)
-                                bag.add(first)
-                            }
-                        }
-                        val nextTheme = bag.removeAt(0)
-                        lastTheme = nextTheme
-                        activeTheme = nextTheme
-                    }
-                } else {
-                    activeTheme = appSettings.resolvedTheme()
-                }
-            }
-
-            TrucCaTheme(themeId = activeTheme) {
-                MainScreen(
-                    repo = repo,
-                    settings = appSettings,
-                    statusMessage = statusMessage,
-                    onClearStatus = { statusMessage = null },
-                    onSettingsChanged = { updated ->
-                        val onlyThemeChanged = updated.copy(
-                            themeId = appSettings.themeId,
-                            autoRandomThemeEnabled = appSettings.autoRandomThemeEnabled
-                        ) == appSettings
-                        repo.saveSettings(updated)
-                        val persisted = repo.getSettings()
-                        appSettings = persisted
-                        if (!onlyThemeChanged) {
-                            ShiftAlarmScheduler.warmUpWatchService(this)
-                            val count = ShiftAlarmScheduler.rescheduleAll(this)
-                            ShiftWidgetProvider.updateAllWidgets(this)
-                            val activeKipNow = persisted.effectiveKipForMonth(YearMonth.now())
-                            statusMessage = if (persisted.alarmEnabled) {
-                                "Đã lưu cài đặt Kíp $activeKipNow và lên lịch $count báo thức sắp tới."
-                            } else {
-                                "Đã lưu cài đặt Kíp $activeKipNow (báo thức đang tắt)."
-                            }
-                        }
-                    },
-                    onSchedulesUpdated = {
-                        val count = ShiftAlarmScheduler.rescheduleAll(this)
-                        ShiftWidgetProvider.updateAllWidgets(this)
-                        statusMessage = "Đã cập nhật lịch trực và đồng bộ $count báo thức."
-                    },
-                    onPickExcelOrWord = { year, month ->
-                        pendingYear = year
-                        pendingMonth = month
-                        documentPickerLauncher.launch(
-                            arrayOf(
-                                "application/pdf",
-                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                                "text/csv",
-                                "text/plain",
-                                "*/*"
-                            )
-                        )
-                    },
-                    onPickImageOcr = { year, month ->
-                        pendingYear = year
-                        pendingMonth = month
-                        imagePickerLauncher.launch("image/*")
-                    },
-                    onTestAlarm = {
-                        ShiftAlarmScheduler.warmUpWatchService(this)
-                        ShiftAlarmScheduler.scheduleTestAlarm(this, 5)
-                        statusMessage = "Báo thức thử nghiệm sẽ kêu sau 5 giây và đồng bộ sang đồng hồ."
-                    },
-                    onTestWatchNotification = {
-                        ShiftAlarmScheduler.warmUpWatchService(this)
-                        val kip = appSettings.effectiveKipForMonth(YearMonth.now())
-                        val members = appSettings.effectiveKipMembersForMonth(YearMonth.now())[kip].orEmpty()
-                        WatchNotifier.sendTestWatchNotification(this, kip, members)
-                        statusMessage = "Đã gửi thông báo thử sang đồng hồ."
-                    },
-                    onStartNapCountdown = { minutes ->
-                        ShiftAlarmScheduler.warmUpWatchService(this)
-                        ShiftAlarmScheduler.startNapCountdown(this, minutes)
-                        appSettings = repo.getSettings()
-                        statusMessage = "Đã bật đếm ngược ngủ thêm $minutes phút."
-                    },
-                    onCancelNapCountdown = {
-                        ShiftAlarmScheduler.cancelNapCountdown(this)
-                        appSettings = repo.getSettings()
-                        statusMessage = "Đã hủy đếm ngược ngủ thêm."
-                    },
-                    onOpenDevicePermissionGuide = {
-                        openManufacturerPermissionPage()
-                    }
-                )
-            }
-        }
-    }
-
-    private fun openManufacturerPermissionPage() {
-        val brand = Build.MANUFACTURER.orEmpty().lowercase()
-        val intents = buildList {
-            if (brand.contains("xiaomi") || brand.contains("redmi") || brand.contains("poco")) {
-                add(Intent("miui.intent.action.APP_PERM_EDITOR").apply {
-                    putExtra("extra_pkgname", packageName)
-                })
-            }
-            if (brand.contains("huawei") || brand.contains("honor")) {
-                add(Intent().apply {
-                    component = android.content.ComponentName(
-                        "com.huawei.systemmanager",
-                        "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"
-                    )
-                })
-            }
-            if (brand.contains("oppo") || brand.contains("realme") || brand.contains("oneplus")) {
-                add(Intent().apply {
-                    component = android.content.ComponentName(
-                        "com.coloros.safecenter",
-                        "com.coloros.safecenter.startupapp.StartupAppListActivity"
-                    )
-                })
-            }
-            add(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                data = Uri.fromParts("package", packageName, null)
-            })
-        }
-
-        for (candidate in intents) {
+        try {
+            ContextCompat.startForegroundService(context, intent)
+        } catch (_: Exception) {
             try {
-                startActivity(candidate.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                return
+                context.startService(intent)
             } catch (_: Exception) {
             }
         }
     }
 
-    private fun requestNeededPermissions() {
-        val needed = mutableListOf<String>()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED
-            ) {
-                needed.add(Manifest.permission.POST_NOTIFICATIONS)
-            }
+    fun startNapCountdown(context: Context, minutes: Int) {
+        val safeMin = minutes.coerceIn(1, 180)
+        val intent = Intent(context, AlarmService::class.java).apply {
+            action = AlarmService.ACTION_START_NAP_TIMER
+            putExtra(AlarmService.EXTRA_NAP_MINUTES, safeMin)
         }
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CALL_PHONE)
-            != PackageManager.PERMISSION_GRANTED
-        ) {
-            needed.add(Manifest.permission.CALL_PHONE)
-        }
-        if (needed.isNotEmpty()) {
-            multiplePermissionsLauncher.launch(needed.toTypedArray())
-        }
-    }
-
-    private fun handleDocumentImport(uri: Uri) {
-        val fileName = queryFileName(uri)
-        val mimeType = contentResolver.getType(uri).orEmpty().lowercase()
-        if (fileName.lowercase().endsWith(".pdf") || mimeType == "application/pdf") {
-            handlePdfImport(uri)
-            return
-        }
-        val result = OfficeScheduleParser.parseDocumentUri(
-            context = this,
-            uri = uri,
-            fileName = fileName,
-            targetYear = pendingYear,
-            targetMonth = pendingMonth
-        )
-        applyParsedImportResult(
-            schedules = result.schedules,
-            kipMembers = result.kipMembers,
-            otherRolesByKip = result.otherRolesByKip,
-            summaryText = result.summary
-        )
-    }
-
-    private fun handlePdfImport(uri: Uri) {
-        statusMessage = "Đang đọc lịch trực từ file PDF..."
-        lifecycleScope.launch(Dispatchers.IO) {
-            try {
-                val pfd = contentResolver.openFileDescriptor(uri, "r")
-                if (pfd == null) {
-                    withContext(Dispatchers.Main) { statusMessage = "Không mở được file PDF đã chọn." }
-                    return@launch
-                }
-                val recognizer = try {
-                    TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-                } catch (e: Exception) {
-                    withContext(Dispatchers.Main) {
-                        statusMessage = "Thiết bị chưa hỗ trợ bộ nhận diện chữ OCR (${e.localizedMessage ?: "thiếu dịch vụ"}). Bạn có thể nhập file Excel (.xlsx), Word (.docx) hoặc CSV."
-                    }
-                    return@launch
-                }
-
-                var bestSchedules = emptyList<DaySchedule>()
-                var bestMembers = emptyMap<String, String>()
-                var bestOtherRoles = emptyMap<String, List<RolePersonnelEntry>>()
-                var matchedPage = -1
-
-                pfd.use { descriptor ->
-                    PdfRenderer(descriptor).use { renderer ->
-                        for (pageIndex in (renderer.pageCount - 1) downTo 0) {
-                            val bitmap = renderer.openPage(pageIndex).use { page ->
-                                val scale = 2
-                                val w = (page.width * scale).coerceAtMost(2400)
-                                val h = (page.height * scale).coerceAtMost(2400)
-                                val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                                Canvas(bmp).drawColor(AndroidColor.WHITE)
-                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                bmp
-                            }
-                            try {
-                                val visionText = Tasks.await(recognizer.process(InputImage.fromBitmap(bitmap, 0)))
-                                val parsed = OfficeScheduleParser.parseOcrText(
-                                    rawText = visionText.text,
-                                    targetYear = pendingYear,
-                                    targetMonth = pendingMonth
-                                )
-                                if (parsed.kipMembers.size > bestMembers.size) {
-                                    bestMembers = parsed.kipMembers
-                                }
-                                if (parsed.otherRolesByKip.size > bestOtherRoles.size) {
-                                    bestOtherRoles = parsed.otherRolesByKip
-                                }
-                                if (parsed.schedules.size > bestSchedules.size) {
-                                    bestSchedules = parsed.schedules
-                                    matchedPage = pageIndex + 1
-                                }
-                                if (bestSchedules.size >= 25 && bestMembers.size >= 3) break
-                            } finally {
-                                bitmap.recycle()
-                            }
-                        }
-                    }
-                }
-
-                withContext(Dispatchers.Main) {
-                    if (bestSchedules.isNotEmpty() || bestMembers.isNotEmpty() || bestOtherRoles.isNotEmpty()) {
-                        val crewNote = if (bestMembers.isNotEmpty()) " (kèm nhân sự ${bestMembers.size} kíp)" else ""
-                        applyParsedImportResult(
-                            schedules = bestSchedules,
-                            kipMembers = bestMembers,
-                            otherRolesByKip = bestOtherRoles,
-                            summaryText = "Đã đọc được ${bestSchedules.size} ngày trực từ trang $matchedPage file PDF cho tháng %02d/%04d$crewNote.".format(pendingMonth, pendingYear)
-                        )
-                    } else {
-                        statusMessage = "Không tách được bảng phân ca trong file PDF này. Bạn có thể thử ảnh chụp màn hình rõ nét, file Excel (.xlsx) hoặc Word (.docx)."
-                    }
-                }
-            } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
-                    statusMessage = "Không thể chạy OCR PDF trên thiết bị này (${e.localizedMessage ?: "lỗi dịch vụ"}). Hãy dùng file Excel/Word/CSV."
-                }
-            }
-        }
-    }
-
-    private fun handleImageOcrImport(uri: Uri) {
         try {
-            val image = InputImage.fromFilePath(this, uri)
-            val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-            recognizer.process(image)
-                .addOnSuccessListener { visionText ->
-                    val result = OfficeScheduleParser.parseOcrText(
-                        rawText = visionText.text,
-                        targetYear = pendingYear,
-                        targetMonth = pendingMonth
-                    )
-                    if (result.schedules.isNotEmpty() || result.kipMembers.isNotEmpty() || result.otherRolesByKip.isNotEmpty()) {
-                        applyParsedImportResult(
-                            schedules = result.schedules,
-                            kipMembers = result.kipMembers,
-                            otherRolesByKip = result.otherRolesByKip,
-                            summaryText = "${result.summary} Hãy mở tab Lịch tháng để rà soát lại."
-                        )
-                    } else {
-                        statusMessage = "Ảnh chưa đủ rõ để tách nội dung phân ca. Bạn có thể chụp rõ hơn hoặc dùng file Excel (.xlsx), Word (.docx), CSV."
-                    }
-                }
-                .addOnFailureListener { err ->
-                    statusMessage = "Thiết bị không hỗ trợ nhận diện ảnh OCR (${err.localizedMessage ?: "lỗi dịch vụ"}). Bạn có thể nhập bằng file Excel/Word/CSV."
-                }
-        } catch (e: Exception) {
-            statusMessage = "Không thể mở ảnh OCR trên thiết bị này (${e.localizedMessage ?: "lỗi dịch vụ"})."
+            ContextCompat.startForegroundService(context, intent)
+        } catch (_: Exception) {
+            context.startService(intent)
         }
     }
 
-    private fun applyParsedImportResult(
-        schedules: List<DaySchedule>,
-        kipMembers: Map<String, String>,
-        otherRolesByKip: Map<String, List<RolePersonnelEntry>>,
-        summaryText: String
-    ) {
-        if (schedules.isNotEmpty() || kipMembers.isNotEmpty() || otherRolesByKip.isNotEmpty()) {
-            val ym = YearMonth.of(pendingYear, pendingMonth)
-            if (kipMembers.isNotEmpty()) {
-                repo.upsertMonthlyKipMembers(ym, kipMembers)
+    fun cancelNapCountdown(context: Context) {
+        val repo = ScheduleRepository(context)
+        val current = repo.getSettings()
+        repo.saveSettings(current.copy(napCountdownEndEpochMs = 0L))
+    }
+
+    fun rescheduleAll(context: Context): Int {
+        cancelAll(context)
+        val repo = ScheduleRepository(context)
+        val settings = repo.getSettings()
+        if (!settings.alarmEnabled) return 0
+
+        val now = LocalDateTime.now()
+        val activeKip = settings.effectiveKipForMonth(YearMonth.from(now))
+        val upcoming = repo.getUpcomingShiftsForKip(activeKip, now, MAX_SCHEDULED_ALARMS - 6)
+        var scheduledCount = 0
+
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val dateFmt = DateTimeFormatter.ofPattern("dd/MM")
+        val timeFmt = DateTimeFormatter.ofPattern("HH:mm")
+
+        upcoming.forEach { shift ->
+            if (scheduledCount < MAX_SCHEDULED_ALARMS && shift.alarmDateTime.isAfter(now)) {
+                val triggerMillis = shift.alarmDateTime
+                    .atZone(ZoneId.systemDefault())
+                    .toInstant()
+                    .toEpochMilli()
+
+                val range = settings.shiftTimeConfig.formattedRange(shift.shiftType)
+                val title = "Báo thức"
+                val lunarTag = LunarCalendarUtil.fromSolar(shift.shiftDate).compactTag()
+                val detail = "${shift.shiftType.displayName} • $range • ${shift.shiftDate.format(dateFmt)}$lunarTag"
+
+                scheduleExact(
+                    context = context,
+                    alarmManager = alarmManager,
+                    requestCode = BASE_REQUEST_CODE + scheduledCount,
+                    triggerAtMillis = triggerMillis,
+                    title = title,
+                    detail = detail
+                )
+                scheduledCount++
             }
-            if (otherRolesByKip.isNotEmpty()) {
-                repo.upsertMonthlyOtherRoles(ym, otherRolesByKip)
+        }
+
+        // Lên lịch cho các báo thức tự do đang bật
+        val today = now.toLocalDate()
+        settings.customAlarms.filter { it.enabled }.forEach { item ->
+            if (scheduledCount >= MAX_SCHEDULED_ALARMS) return@forEach
+            val targetDate = item.targetDate?.let {
+                try { LocalDate.parse(it) } catch (_: Exception) { null }
             }
-            if (kipMembers.isNotEmpty() || otherRolesByKip.isNotEmpty()) {
-                appSettings = repo.getSettings()
+            val candidateDt: LocalDateTime? = if (targetDate != null) {
+                val dt = LocalDateTime.of(targetDate, LocalTime.of(item.hour, item.minute))
+                if (dt.isAfter(now)) dt else null
+            } else {
+                val dtToday = LocalDateTime.of(today, LocalTime.of(item.hour, item.minute))
+                if (dtToday.isAfter(now)) dtToday else dtToday.plusDays(1)
             }
-            if (schedules.isNotEmpty()) {
-                repo.upsertSchedules(schedules)
+
+            if (candidateDt != null) {
+                val triggerMillis = candidateDt
+                    .atZone(ZoneId.systemDefault())
+                    .toInstant()
+                    .toEpochMilli()
+                val labelPart = if (item.label.isNotBlank()) item.label else "Báo thức"
+                val detail = "$labelPart • ${candidateDt.format(timeFmt)} • ${candidateDt.toLocalDate().format(dateFmt)}"
+                scheduleExact(
+                    context = context,
+                    alarmManager = alarmManager,
+                    requestCode = BASE_REQUEST_CODE + scheduledCount,
+                    triggerAtMillis = triggerMillis,
+                    title = "Báo thức",
+                    detail = detail
+                )
+                scheduledCount++
             }
-            val count = ShiftAlarmScheduler.rescheduleAll(this)
-            ShiftWidgetProvider.updateAllWidgets(this)
-            statusMessage = "$summaryText Đã đồng bộ $count báo thức."
+        }
+
+        return scheduledCount
+    }
+
+    fun scheduleTestAlarm(context: Context, delaySeconds: Long = 5) {
+        val repo = ScheduleRepository(context)
+        val settings = repo.getSettings()
+        val now = LocalDateTime.now()
+        val activeKip = settings.effectiveKipForMonth(YearMonth.from(now))
+        val nextShift = repo.getUpcomingShiftsForKip(activeKip, now, 1).firstOrNull()
+        val dateFmt = DateTimeFormatter.ofPattern("dd/MM")
+
+        val detail = if (nextShift != null) {
+            val range = settings.shiftTimeConfig.formattedRange(nextShift.shiftType)
+            val lunarTag = LunarCalendarUtil.fromSolar(nextShift.shiftDate).compactTag()
+            "${nextShift.shiftType.displayName} • $range • ${nextShift.shiftDate.format(dateFmt)}$lunarTag"
         } else {
-            statusMessage = summaryText
+            "07:00 – 15:00"
+        }
+
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val triggerAtMillis = System.currentTimeMillis() + delaySeconds * 1000L
+        scheduleExact(
+            context = context,
+            alarmManager = alarmManager,
+            requestCode = TEST_REQUEST_CODE,
+            triggerAtMillis = triggerAtMillis,
+            title = "Báo thức",
+            detail = detail
+        )
+    }
+
+    fun cancelAll(context: Context) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        for (i in 0 until MAX_SCHEDULED_ALARMS) {
+            val pi = PendingIntent.getBroadcast(
+                context,
+                BASE_REQUEST_CODE + i,
+                Intent(context, AlarmReceiver::class.java),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            alarmManager.cancel(pi)
         }
     }
 
-    private fun queryFileName(uri: Uri): String {
-        contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            if (idx >= 0 && cursor.moveToFirst()) {
-                return cursor.getString(idx) ?: "schedule.xlsx"
-            }
+    private fun scheduleExact(
+        context: Context,
+        alarmManager: AlarmManager,
+        requestCode: Int,
+        triggerAtMillis: Long,
+        title: String,
+        detail: String
+    ) {
+        val intent = Intent(context, AlarmReceiver::class.java).apply {
+            putExtra(AlarmService.EXTRA_TITLE, title)
+            putExtra(AlarmService.EXTRA_DETAIL, detail)
         }
-        return uri.lastPathSegment ?: "schedule.xlsx"
+        val operation = PendingIntent.getBroadcast(
+            context,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val showIntent = PendingIntent.getActivity(
+            context,
+            requestCode,
+            Intent(context, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            alarmManager.canScheduleExactAlarms()
+        } else true
+
+        if (canExact) {
+            val info = AlarmManager.AlarmClockInfo(triggerAtMillis, showIntent)
+            alarmManager.setAlarmClock(info, operation)
+        } else {
+            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, operation)
+        }
     }
 }
