@@ -124,9 +124,10 @@ class AlarmService : Service() {
     private val napTickTask = object : Runnable {
         override fun run() {
             if (countdownPaused || countdownRemainingMs <= 0L) return
-            countdownRemainingMs = (countdownRemainingMs - 1_000L).coerceAtLeast(0L)
-            if (countdownRemainingMs == 0L) {
-                napFinishTask.run()
+            val nextRemaining = (countdownRemainingMs - 1_000L).coerceAtLeast(0L)
+            countdownRemainingMs = nextRemaining
+            if (nextRemaining == 0L) {
+                completeCountdownSession()
             } else {
                 handler.postDelayed(this, 1_000L)
             }
@@ -134,7 +135,14 @@ class AlarmService : Service() {
     }
 
     private val napFinishTask = Runnable {
+        completeCountdownSession()
+    }
+
+    private val expireTask = Runnable { stopAll() }
+
+    private fun completeCountdownSession() {
         handler.removeCallbacks(napTickTask)
+        handler.removeCallbacks(napFinishTask)
         countdownRemainingMs = 0L
         countdownPaused = false
         val repo = ScheduleRepository(this)
@@ -149,8 +157,6 @@ class AlarmService : Service() {
         shiftDetail = "HẾT GIỜ RỒI !!! ($durationText)"
         startSession()
     }
-
-    private val expireTask = Runnable { stopAll() }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
