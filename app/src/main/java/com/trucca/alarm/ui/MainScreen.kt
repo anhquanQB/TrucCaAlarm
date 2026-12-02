@@ -87,10 +87,12 @@ import com.trucca.alarm.model.DaySchedule
 import com.trucca.alarm.model.DefaultScheduleData
 import com.trucca.alarm.model.GlassThemeId
 import com.trucca.alarm.model.LunarCalendarUtil
+import com.trucca.alarm.model.RolePersonnelEntry
 import com.trucca.alarm.model.ShiftSwapEngine
 import com.trucca.alarm.model.ShiftType
 import com.trucca.alarm.model.SwapStep
 import com.trucca.alarm.model.UpcomingShiftInfo
+import com.trucca.alarm.parser.OfficeScheduleParser
 import com.trucca.alarm.ui.theme.GlassPanel
 import com.trucca.alarm.ui.theme.LiquidGlassBackdrop
 import com.trucca.alarm.ui.theme.LocalGlassPalette
@@ -630,7 +632,7 @@ private fun HomeTab(
 
         item {
             Text(
-                text = "Các ca sắp tới của Kíp $effectiveKip",
+                text = "Ca sắp tới • Kíp $effectiveKip",
                 color = p.softWhite,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold
@@ -641,7 +643,7 @@ private fun HomeTab(
             item {
                 GlassPanel(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
                     Text(
-                        text = "Chưa có lịch trực sắp tới cho Kíp $effectiveKip. Hãy sang mục Nhập lịch để nạp file Excel/Word/PDF hoặc ảnh chụp bảng lịch.",
+                        text = "Chưa có lịch trực sắp tới. Hãy sang mục Nhập lịch để nạp file hoặc ảnh chụp bảng lịch.",
                         color = p.mutedText,
                         modifier = Modifier.padding(16.dp),
                         fontSize = 14.sp
@@ -761,7 +763,8 @@ private fun ActiveShiftHeroCard(
                 )
                 Spacer(modifier = Modifier.height(12.dp))
                 Text(
-                    text = activeShift.membersText.ifBlank { "Chưa cập nhật nhân sự Kíp ${activeShift.kip}" },
+                    text = OfficeScheduleParser.normalizeMemberNamesString(activeShift.membersText)
+                        .ifBlank { "Chưa cập nhật nhân sự Kíp ${activeShift.kip}" },
                     color = Color.White.copy(alpha = 0.95f),
                     fontSize = 15.sp,
                     lineHeight = 21.sp
@@ -800,7 +803,7 @@ private fun ActiveShiftHeroCard(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Vào mục Nhập lịch để nạp file Excel/Word/PDF hoặc ảnh chụp bảng lịch.",
+                    text = "Vào mục Nhập lịch để nạp file hoặc ảnh chụp bảng lịch.",
                     color = Color.White.copy(alpha = 0.85f),
                     fontSize = 15.sp
                 )
@@ -843,9 +846,9 @@ private fun MyShiftCountdownCard(
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = if (isCurrentlyWorking) {
-                        "Kíp $effectiveKip của bạn đang trong ca"
+                        "Kíp $effectiveKip đang trong ca"
                     } else {
-                        "Đếm ngược tới ca kế tiếp của Kíp $effectiveKip"
+                        "Ca kế tiếp • Kíp $effectiveKip"
                     },
                     color = p.softWhite,
                     fontWeight = FontWeight.SemiBold,
@@ -877,8 +880,7 @@ private fun MyShiftCountdownCard(
                 if (settings.alarmEnabled) {
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Báo thức lúc ${nextShift.alarmDateTime.format(timeFmt)} ngày ${nextShift.alarmDateTime.format(dateFmt)}" +
-                            if (settings.watchSyncEnabled) " • Đẩy đồng hồ" else "",
+                        text = "Báo thức ${nextShift.alarmDateTime.format(timeFmt)} • ${nextShift.alarmDateTime.format(dateFmt)}",
                         color = p.accent,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium
@@ -975,7 +977,6 @@ private fun CalendarTab(
     var editingDay by remember { mutableStateOf<DaySchedule?>(null) }
     var swapTargetDay by remember { mutableStateOf<LocalDate?>(null) }
     var showSwapDialog by remember { mutableStateOf(false) }
-    var confirmDeleteMonth by remember { mutableStateOf(false) }
 
     LaunchedEffect(isSelectedTab) {
         if (isSelectedTab) {
@@ -994,12 +995,13 @@ private fun CalendarTab(
             .fillMaxSize()
             .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 0.dp)
     ) {
+        // Mục 1 & 2: Thu gọn cụm chọn Kíp & xóa/giữ tháng vào pop-up Đổi ca, bỏ chữ cứng tháng/năm
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = { confirmDeleteMonth = false; currentMonth = currentMonth.minusMonths(1) }) {
+            IconButton(onClick = { currentMonth = currentMonth.minusMonths(1) }) {
                 Icon(Icons.Default.KeyboardArrowLeft, contentDescription = "Tháng trước", tint = p.softWhite)
             }
             Text(
@@ -1009,7 +1011,7 @@ private fun CalendarTab(
                 fontWeight = FontWeight.Bold
             )
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                IconButton(onClick = { confirmDeleteMonth = false; currentMonth = currentMonth.plusMonths(1) }) {
+                IconButton(onClick = { currentMonth = currentMonth.plusMonths(1) }) {
                     Icon(Icons.Default.KeyboardArrowRight, contentDescription = "Tháng sau", tint = p.softWhite)
                 }
                 Box(
@@ -1026,113 +1028,13 @@ private fun CalendarTab(
                     Text("Đổi ca", color = p.softWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
                 InfoHintButton(
-                    title = "Hướng dẫn Lịch tháng & Dọn bộ nhớ",
-                    message = "Ô nổi bật là Kíp $monthKip của tháng %02d/%04d. Có thể xóa tháng đang xem hoặc giữ lại 2 tháng gần nhất để nhẹ bộ nhớ; khi cần dùng lại tháng cũ chỉ cần nạp lại bằng file.".format(currentMonth.monthValue, currentMonth.year),
+                    title = "Lịch tháng",
+                    message = "Chạm vào từng ngày để sửa ca và xem nhân sự. Bấm Đổi ca để đổi ca, chọn Kíp của tháng hoặc dọn bộ nhớ lịch tháng.",
                     onShowInfo = onShowInfo
                 )
             }
         }
-        Spacer(modifier = Modifier.height(4.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Kíp %02d/%04d:".format(currentMonth.monthValue, currentMonth.year),
-                color = p.mutedText,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium
-            )
-            DefaultScheduleData.ALL_KIPS.forEach { kip ->
-                val active = kip == monthKip
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (active) p.highlightYellow else Color.White.copy(alpha = 0.08f))
-                        .border(
-                            1.dp,
-                            if (active) p.highlightYellow else Color.White.copy(alpha = 0.16f),
-                            RoundedCornerShape(10.dp)
-                        )
-                        .clickable { onMonthKipChanged(currentMonth, kip) }
-                        .padding(vertical = 4.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = kip,
-                        color = if (active) Color(0xFF0F172A) else p.softWhite,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-        }
-        Spacer(modifier = Modifier.height(6.dp))
-
-        // Mục 9: Xóa lịch tháng đang xem hoặc giữ lại 2 tháng gần nhất để nhẹ bộ nhớ
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(
-                        if (confirmDeleteMonth) Color(0xFFEF4444).copy(alpha = 0.28f)
-                        else Color.White.copy(alpha = 0.07f)
-                    )
-                    .border(
-                        1.dp,
-                        if (confirmDeleteMonth) Color(0xFFEF4444) else Color.White.copy(alpha = 0.16f),
-                        RoundedCornerShape(10.dp)
-                    )
-                    .clickable {
-                        if (confirmDeleteMonth) {
-                            confirmDeleteMonth = false
-                            onDeleteMonth(currentMonth)
-                        } else {
-                            confirmDeleteMonth = true
-                        }
-                    }
-                    .padding(vertical = 5.dp, horizontal = 8.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = if (confirmDeleteMonth) "Xác nhận xóa %02d/%04d?".format(currentMonth.monthValue, currentMonth.year)
-                    else "Xóa tháng %02d/%04d".format(currentMonth.monthValue, currentMonth.year),
-                    color = if (confirmDeleteMonth) Color(0xFFFCA5A5) else p.mutedText,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color.White.copy(alpha = 0.07f))
-                    .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(10.dp))
-                    .clickable {
-                        confirmDeleteMonth = false
-                        onKeepRecentTwoMonths()
-                    }
-                    .padding(vertical = 5.dp, horizontal = 8.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "Giữ 2 tháng gần nhất",
-                    color = p.mutedText,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1
-                )
-            }
-        }
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
         GlassPanel(modifier = Modifier.fillMaxWidth(), cornerRadius = 14.dp, alphaBoost = 0.04f) {
             Row(
@@ -1159,7 +1061,7 @@ private fun CalendarTab(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "⚠️ Cảnh báo phạm luật nghỉ 12h (tối thiểu 2 ca) — Kíp $monthKip:",
+                        text = "Cảnh báo nghỉ dưới 12h (tối thiểu 2 ca):",
                         color = Color(0xFFFCA5A5),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
@@ -1221,8 +1123,9 @@ private fun CalendarTab(
                                 modifier = Modifier.weight(1.2f),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
+                                // Mục 4: Bỏ ký hiệu * sau số ngày trên bảng Lịch tháng
                                 Text(
-                                    text = if (sched.hasCustomMembers()) "$dayNum*" else "$dayNum",
+                                    text = "$dayNum",
                                     color = if (isToday) p.highlightYellow else p.softWhite,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 15.sp
@@ -1263,10 +1166,13 @@ private fun CalendarTab(
 
     editingDay?.let { day ->
         val dayDate = try { LocalDate.parse(day.date) } catch (_: Exception) { currentMonth.atDay(1) }
+        val dayYm = YearMonth.from(dayDate)
+        val otherRolesForDayMonth = settings.monthlyOtherRolesByKip[settings.monthKey(dayYm)].orEmpty()
         val daySettings = settings.copy(kipMembers = monthMembersMap, selectedKip = monthKip)
         EditDayDialog(
             day = day,
             settings = daySettings,
+            otherRolesByKip = otherRolesForDayMonth,
             onShowInfo = onShowInfo,
             onDismiss = { editingDay = null },
             onOpenSwap = {
@@ -1286,7 +1192,18 @@ private fun CalendarTab(
         ShiftSwapDialog(
             repo = repo,
             settings = swapSettings,
+            currentMonth = currentMonth,
+            selectedMonthKip = monthKip,
             initialDate = swapTargetDay ?: LocalDate.now(),
+            onSelectMonthKip = { kip -> onMonthKipChanged(currentMonth, kip) },
+            onDeleteCurrentMonth = {
+                onDeleteMonth(currentMonth)
+                showSwapDialog = false
+            },
+            onKeepRecentTwo = {
+                onKeepRecentTwoMonths()
+                showSwapDialog = false
+            },
             onDismiss = { showSwapDialog = false },
             onApplySwap = { updatedDays ->
                 onSwapApplied(updatedDays)
@@ -1378,29 +1295,184 @@ private fun ShiftZoneCard(
 }
 
 @Composable
+private fun OtherRolesDialog(
+    kip: String,
+    roles: List<RolePersonnelEntry>,
+    onDismiss: () -> Unit
+) {
+    val p = LocalGlassPalette.current
+    val cleanKip = kip.trim().uppercase()
+    BouncyGlassDialog(onDismissRequest = onDismiss) {
+        val scroll = rememberScrollState()
+        Column(
+            modifier = Modifier
+                .softVerticalFade(
+                    showTopFade = scroll.value > 0,
+                    showBottomFade = scroll.value < scroll.maxValue,
+                    topFade = UNIFORM_EDGE_FADE,
+                    bottomFade = UNIFORM_EDGE_FADE
+                )
+                .verticalScroll(scroll),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Nhân sự khác • Kíp $cleanKip",
+                color = p.softWhite,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold
+            )
+            if (roles.isEmpty()) {
+                Text(
+                    text = "Chưa có dữ liệu chức danh khác cho Kíp $cleanKip từ file đã nhập.",
+                    color = p.mutedText,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp
+                )
+            } else {
+                roles.forEach { entry ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(12.dp))
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = entry.roleTitle,
+                            color = p.highlightYellow,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = OfficeScheduleParser.normalizeMemberNamesString(entry.membersText),
+                            color = p.softWhite,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp
+                        )
+                    }
+                }
+            }
+            DialogActionBar(
+                dismissLabel = "Đóng",
+                onDismiss = onDismiss
+            )
+        }
+    }
+}
+
+@Composable
+private fun ShiftAssignmentRow(
+    kipValue: String,
+    onKipChange: (String) -> Unit,
+    kipLabel: String,
+    membersValue: String,
+    onMembersChange: (String) -> Unit,
+    membersLabel: String,
+    onOpenOtherRoles: () -> Unit
+) {
+    val p = LocalGlassPalette.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        // Mục 7: Thu nhỏ ô "Kíp ca..." (chứa 1 ký tự mã Kíp)
+        OutlinedTextField(
+            value = kipValue,
+            onValueChange = { raw ->
+                val cleaned = raw.uppercase().filter { it.isLetter() }.take(1)
+                onKipChange(cleaned)
+            },
+            label = { Text(kipLabel, maxLines = 1, fontSize = 11.sp) },
+            singleLine = true,
+            textStyle = androidx.compose.ui.text.TextStyle(
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center
+            ),
+            modifier = Modifier.width(86.dp)
+        )
+
+        // Mục 7: Nới rộng ô "Người đi ca..." + nút "Nhân Sự Khác" góc dưới bên phải
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            OutlinedTextField(
+                value = membersValue,
+                onValueChange = onMembersChange,
+                label = { Text(membersLabel, maxLines = 1, fontSize = 11.sp) },
+                minLines = 2,
+                maxLines = 4,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(p.accent.copy(alpha = 0.22f))
+                        .border(1.dp, p.accent.copy(alpha = 0.72f), RoundedCornerShape(10.dp))
+                        .clickable(onClick = onOpenOtherRoles)
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = "Nhân Sự Khác",
+                        color = p.softWhite,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun EditDayDialog(
     day: DaySchedule,
     settings: AppSettings,
+    otherRolesByKip: Map<String, List<RolePersonnelEntry>>,
     onShowInfo: (String, String) -> Unit,
     onDismiss: () -> Unit,
     onOpenSwap: () -> Unit,
     onSave: (DaySchedule) -> Unit
 ) {
     fun defaultMembersFor(kip: String): String =
-        settings.kipMembers[kip.trim().uppercase()].orEmpty()
+        OfficeScheduleParser.normalizeMemberNamesString(
+            settings.kipMembers[kip.trim().uppercase()].orEmpty()
+        )
 
     var morning by remember(day) { mutableStateOf(day.morningKip) }
     var afternoon by remember(day) { mutableStateOf(day.afternoonKip) }
     var night by remember(day) { mutableStateOf(day.nightKip) }
     var morningMembers by remember(day, settings.kipMembers) {
-        mutableStateOf(day.morningMembers.ifBlank { defaultMembersFor(day.morningKip) })
+        mutableStateOf(
+            OfficeScheduleParser.normalizeMemberNamesString(
+                day.morningMembers.ifBlank { defaultMembersFor(day.morningKip) }
+            )
+        )
     }
     var afternoonMembers by remember(day, settings.kipMembers) {
-        mutableStateOf(day.afternoonMembers.ifBlank { defaultMembersFor(day.afternoonKip) })
+        mutableStateOf(
+            OfficeScheduleParser.normalizeMemberNamesString(
+                day.afternoonMembers.ifBlank { defaultMembersFor(day.afternoonKip) }
+            )
+        )
     }
     var nightMembers by remember(day, settings.kipMembers) {
-        mutableStateOf(day.nightMembers.ifBlank { defaultMembersFor(day.nightKip) })
+        mutableStateOf(
+            OfficeScheduleParser.normalizeMemberNamesString(
+                day.nightMembers.ifBlank { defaultMembersFor(day.nightKip) }
+            )
+        )
     }
+    var activeOtherRolesKip by remember { mutableStateOf<String?>(null) }
 
     BouncyGlassDialog(onDismissRequest = onDismiss) {
         val p = LocalGlassPalette.current
@@ -1422,7 +1494,7 @@ private fun EditDayDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Sửa ca & người trực (${day.date})",
+                    text = "Sửa ca • ${day.date}",
                     color = p.softWhite,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
@@ -1430,113 +1502,92 @@ private fun EditDayDialog(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 InfoHintButton(
-                    title = "Sửa ca & người trực",
-                    message = "3 khu vực được tách biệt theo Ca Sáng, Ca Chiều và Ca Khuya. Danh sách nhân sự của từng Kíp đã điền sẵn; chạm trực tiếp ô tên để sửa riêng hoặc đổi mã Kíp (A/B/C/D/E) để tự cập nhật.",
+                    title = "Sửa ca",
+                    message = "Ô Kíp thu gọn cho 1 ký tự, ô nhân sự mở rộng và có nút Nhân Sự Khác ở góc dưới bên phải để xem các chức danh khác của Kíp đó.",
                     onShowInfo = onShowInfo
                 )
             }
 
             ShiftZoneCard(
-                zoneTitle = "Khu vực Ca Sáng",
+                zoneTitle = "Ca Sáng",
                 zoneTint = Color(0xFF10B981),
                 borderTint = Color(0xFF34D399)
             ) {
-                OutlinedTextField(
-                    value = morning,
-                    onValueChange = { raw ->
-                        val newKip = raw.uppercase().take(3)
+                ShiftAssignmentRow(
+                    kipValue = morning,
+                    onKipChange = { newKip ->
                         morning = newKip
-                        val normalized = newKip.trim()
-                        if (normalized in settings.kipMembers) {
-                            morningMembers = defaultMembersFor(normalized)
+                        if (newKip in settings.kipMembers) {
+                            morningMembers = defaultMembersFor(newKip)
                         }
                     },
-                    label = { Text("Kíp Ca Sáng (A/B/C/D/E)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = morningMembers,
-                    onValueChange = { morningMembers = it },
-                    label = { Text("Người đi Ca Sáng") },
-                    maxLines = 2,
-                    modifier = Modifier.fillMaxWidth()
+                    kipLabel = "Kíp",
+                    membersValue = morningMembers,
+                    onMembersChange = { morningMembers = it },
+                    membersLabel = "Người đi ca",
+                    onOpenOtherRoles = { activeOtherRolesKip = morning.ifBlank { settings.selectedKip } }
                 )
             }
 
             ShiftZoneCard(
-                zoneTitle = "Khu vực Ca Chiều",
+                zoneTitle = "Ca Chiều",
                 zoneTint = Color(0xFFF59E0B),
                 borderTint = Color(0xFFFBBF24)
             ) {
-                OutlinedTextField(
-                    value = afternoon,
-                    onValueChange = { raw ->
-                        val newKip = raw.uppercase().take(3)
+                ShiftAssignmentRow(
+                    kipValue = afternoon,
+                    onKipChange = { newKip ->
                         afternoon = newKip
-                        val normalized = newKip.trim()
-                        if (normalized in settings.kipMembers) {
-                            afternoonMembers = defaultMembersFor(normalized)
+                        if (newKip in settings.kipMembers) {
+                            afternoonMembers = defaultMembersFor(newKip)
                         }
                     },
-                    label = { Text("Kíp Ca Chiều (A/B/C/D/E)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = afternoonMembers,
-                    onValueChange = { afternoonMembers = it },
-                    label = { Text("Người đi Ca Chiều") },
-                    maxLines = 2,
-                    modifier = Modifier.fillMaxWidth()
+                    kipLabel = "Kíp",
+                    membersValue = afternoonMembers,
+                    onMembersChange = { afternoonMembers = it },
+                    membersLabel = "Người đi ca",
+                    onOpenOtherRoles = { activeOtherRolesKip = afternoon.ifBlank { settings.selectedKip } }
                 )
             }
 
             ShiftZoneCard(
-                zoneTitle = "Khu vực Ca Khuya",
+                zoneTitle = "Ca Khuya",
                 zoneTint = Color(0xFF6366F1),
                 borderTint = Color(0xFF818CF8)
             ) {
-                OutlinedTextField(
-                    value = night,
-                    onValueChange = { raw ->
-                        val newKip = raw.uppercase().take(3)
+                ShiftAssignmentRow(
+                    kipValue = night,
+                    onKipChange = { newKip ->
                         night = newKip
-                        val normalized = newKip.trim()
-                        if (normalized in settings.kipMembers) {
-                            nightMembers = defaultMembersFor(normalized)
+                        if (newKip in settings.kipMembers) {
+                            nightMembers = defaultMembersFor(newKip)
                         }
                     },
-                    label = { Text("Kíp Ca Khuya (A/B/C/D/E)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = nightMembers,
-                    onValueChange = { nightMembers = it },
-                    label = { Text("Người đi Ca Khuya") },
-                    maxLines = 2,
-                    modifier = Modifier.fillMaxWidth()
+                    kipLabel = "Kíp",
+                    membersValue = nightMembers,
+                    onMembersChange = { nightMembers = it },
+                    membersLabel = "Người đi ca",
+                    onOpenOtherRoles = { activeOtherRolesKip = night.ifBlank { settings.selectedKip } }
                 )
             }
 
             DialogActionBar(
                 primaryLabel = "Lưu",
                 onPrimary = {
-                    val mKip = morning.trim()
-                    val aKip = afternoon.trim()
-                    val nKip = night.trim()
-                    val mMem = morningMembers.trim()
-                    val aMem = afternoonMembers.trim()
-                    val nMem = nightMembers.trim()
+                    val mKip = morning.trim().ifEmpty { "-" }
+                    val aKip = afternoon.trim().ifEmpty { "-" }
+                    val nKip = night.trim().ifEmpty { "-" }
+                    val mMem = OfficeScheduleParser.normalizeMemberNamesString(morningMembers)
+                    val aMem = OfficeScheduleParser.normalizeMemberNamesString(afternoonMembers)
+                    val nMem = OfficeScheduleParser.normalizeMemberNamesString(nightMembers)
                     onSave(
                         day.copy(
                             morningKip = mKip,
                             afternoonKip = aKip,
                             nightKip = nKip,
-                            morningMembers = if (mMem == defaultMembersFor(mKip).trim()) "" else mMem,
-                            afternoonMembers = if (aMem == defaultMembersFor(aKip).trim()) "" else aMem,
-                            nightMembers = if (nMem == defaultMembersFor(nKip).trim()) "" else nMem
+                            morningMembers = if (mMem == defaultMembersFor(mKip)) "" else mMem,
+                            afternoonMembers = if (aMem == defaultMembersFor(aKip)) "" else aMem,
+                            nightMembers = if (nMem == defaultMembersFor(nKip)) "" else nMem
                         )
                     )
                 },
@@ -1547,13 +1598,27 @@ private fun EditDayDialog(
             )
         }
     }
+
+    activeOtherRolesKip?.let { targetKip ->
+        val normalizedKip = targetKip.trim().uppercase()
+        OtherRolesDialog(
+            kip = normalizedKip,
+            roles = otherRolesByKip[normalizedKip].orEmpty(),
+            onDismiss = { activeOtherRolesKip = null }
+        )
+    }
 }
 
 @Composable
 private fun ShiftSwapDialog(
     repo: ScheduleRepository,
     settings: AppSettings,
+    currentMonth: YearMonth,
+    selectedMonthKip: String,
     initialDate: LocalDate,
+    onSelectMonthKip: (String) -> Unit,
+    onDeleteCurrentMonth: () -> Unit,
+    onKeepRecentTwo: () -> Unit,
     onDismiss: () -> Unit,
     onApplySwap: (List<DaySchedule>) -> Unit,
     onUndoLastSwap: () -> Unit,
@@ -1562,8 +1627,9 @@ private fun ShiftSwapDialog(
 ) {
     val p = LocalGlassPalette.current
     val allSchedules = remember { repo.getAllSchedules() }
-    val myKip = settings.selectedKip
+    val myKip = selectedMonthKip
     var mode by remember { mutableIntStateOf(0) }
+    var confirmDeleteMonth by remember { mutableStateOf(false) }
 
     val myShiftOptions = remember(allSchedules, myKip, initialDate) {
         val list = mutableListOf<Pair<LocalDate, ShiftType>>()
@@ -1624,11 +1690,109 @@ private fun ShiftSwapDialog(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
-                text = "Đổi ca thông minh (Kíp $myKip)",
+                text = "Đổi ca",
                 color = p.softWhite,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold
             )
+
+            // Mục 1: Chọn Kíp tháng đang xem chuyển vào pop-up Đổi ca
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Kíp:",
+                    color = p.mutedText,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                DefaultScheduleData.ALL_KIPS.forEach { kip ->
+                    val active = kip == myKip
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (active) p.highlightYellow else Color.White.copy(alpha = 0.08f))
+                            .border(
+                                1.dp,
+                                if (active) p.highlightYellow else Color.White.copy(alpha = 0.16f),
+                                RoundedCornerShape(10.dp)
+                            )
+                            .clickable { onSelectMonthKip(kip) }
+                            .padding(vertical = 5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = kip,
+                            color = if (active) Color(0xFF0F172A) else p.softWhite,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            // Mục 1 & 9: Dọn lịch tháng chuyển vào pop-up Đổi ca
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            if (confirmDeleteMonth) Color(0xFFEF4444).copy(alpha = 0.28f)
+                            else Color.White.copy(alpha = 0.07f)
+                        )
+                        .border(
+                            1.dp,
+                            if (confirmDeleteMonth) Color(0xFFEF4444) else Color.White.copy(alpha = 0.16f),
+                            RoundedCornerShape(10.dp)
+                        )
+                        .clickable {
+                            if (confirmDeleteMonth) {
+                                confirmDeleteMonth = false
+                                onDeleteCurrentMonth()
+                            } else {
+                                confirmDeleteMonth = true
+                            }
+                        }
+                        .padding(vertical = 6.dp, horizontal = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (confirmDeleteMonth) "Xác nhận xóa" else "Xóa tháng",
+                        color = if (confirmDeleteMonth) Color(0xFFFCA5A5) else p.mutedText,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color.White.copy(alpha = 0.07f))
+                        .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(10.dp))
+                        .clickable {
+                            confirmDeleteMonth = false
+                            onKeepRecentTwo()
+                        }
+                        .padding(vertical = 6.dp, horizontal = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Giữ 2 tháng gần nhất",
+                        color = p.mutedText,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1
+                    )
+                }
+            }
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("Gợi ý", "Tự đổi", "Dạy app").forEachIndexed { idx, label ->
@@ -1690,26 +1854,21 @@ private fun ShiftSwapDialog(
                     }
                 }
             } else {
-                Text("Không tìm thấy ca trực nào của Kíp $myKip quanh ngày này.", color = p.mutedText, fontSize = 13.sp)
+                Text("Không tìm thấy ca trực nào quanh ngày này.", color = p.mutedText, fontSize = 13.sp)
             }
 
             if (mode == 0 && selectedTarget != null) {
-                Text(
-                    text = "Phạm vi ±30 ngày • Ưu tiên 2 → 3 → 4 kíp, gần nhất & trong tháng",
-                    color = p.mutedText,
-                    fontSize = 11.sp
-                )
                 if (suggestions.isEmpty()) {
                     Text(
-                        text = "Chưa tìm thấy phương án đổi ca hợp lệ trong ±30 ngày. Bạn có thể chuyển sang tab 'Dạy app' nếu tự tìm được cách đổi.",
+                        text = "Chưa có phương án đổi ca phù hợp. Có thể sang tab 'Dạy app' để lưu mẫu đổi ca.",
                         color = p.mutedText,
                         fontSize = 13.sp
                     )
                 } else {
                     suggestions.take(6).forEach { sug ->
                         val headerTag = buildString {
-                            if (sug.isFromLearnedPattern) append("★ Đã học (${sug.patternLabel}) • ")
-                            append("Đổi ${sug.participantCount} kíp • ")
+                            if (sug.isFromLearnedPattern) append("Đã học (${sug.patternLabel}) • ")
+                            append("${sug.participantCount} kíp • ")
                             append(if (sug.allSameMonth) "Trong tháng" else "Sang tháng")
                             append(" (${sug.maxDayDistance} ngày)")
                         }
@@ -1766,16 +1925,10 @@ private fun ShiftSwapDialog(
                     }
                 }
             } else if ((mode == 1 || mode == 2) && selectedTarget != null) {
-                Text(
-                    text = if (mode == 1) "Nhập ngày & ca bạn sẽ trực trả để kiểm tra luật nghỉ 12h (2 ca):"
-                    else "Nhập ca trả hợp lệ để lưu thành mẫu cho thuật toán học:",
-                    color = p.mutedText,
-                    fontSize = 12.sp
-                )
                 OutlinedTextField(
                     value = manualPayDate,
                     onValueChange = { manualPayDate = it.take(10) },
-                    label = { Text("Ngày trực trả (YYYY-MM-DD)") },
+                    label = { Text("Ngày trực trả") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1818,7 +1971,7 @@ private fun ShiftSwapDialog(
                 if (partnerKip == null || partnerKip == "-") {
                     Text("Ngày $manualPayDate chưa có dữ liệu lịch.", color = Color(0xFFFCA5A5), fontSize = 12.sp)
                 } else if (partnerKip.equals(myKip, ignoreCase = true)) {
-                    Text("Ca này đã thuộc Kíp $myKip của bạn rồi.", color = Color(0xFFFCA5A5), fontSize = 12.sp)
+                    Text("Ca này đã thuộc Kíp $myKip.", color = Color(0xFFFCA5A5), fontSize = 12.sp)
                 } else if (manualConflicts.isNotEmpty()) {
                     Box(
                         modifier = Modifier
@@ -1829,7 +1982,7 @@ private fun ShiftSwapDialog(
                             .padding(10.dp)
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text("⚠️ Vi phạm luật nghỉ tối thiểu 12h (2 ca):", color = Color(0xFFFCA5A5), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text("Vi phạm nghỉ tối thiểu 12h (2 ca):", color = Color(0xFFFCA5A5), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             manualConflicts.take(3).forEach { c ->
                                 Text("• ${c.summary()}", color = Color.White, fontSize = 11.sp)
                             }
@@ -1837,7 +1990,7 @@ private fun ShiftSwapDialog(
                     }
                 } else {
                     Text(
-                        text = "✅ Hợp lệ! Đổi với Kíp $partnerKip (${settings.kipMembers[partnerKip].orEmpty()})",
+                        text = "Hợp lệ • Đổi với Kíp $partnerKip",
                         color = Color(0xFF86EFAC),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium
@@ -1848,7 +2001,7 @@ private fun ShiftSwapDialog(
                     OutlinedTextField(
                         value = patternName,
                         onValueChange = { patternName = it.take(30) },
-                        label = { Text("Tên mẫu đổi ca (ví dụ: Đổi chéo 2 ngày)") },
+                        label = { Text("Tên mẫu đổi ca") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1863,19 +2016,19 @@ private fun ShiftSwapDialog(
                                 )
                                 repo.saveLearnedSwapPattern(pat)
                                 learnedPatterns = repo.getLearnedSwapPatterns()
-                                teachStatus = "Đã lưu mẫu '${pat.name}'. Thuật toán sẽ ưu tiên gợi ý mẫu này cho các lần đổi sau!"
+                                teachStatus = "Đã lưu mẫu '${pat.name}'."
                                 patternName = ""
                             }
                         },
                         enabled = manualSteps.isNotEmpty() && manualConflicts.isEmpty(),
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp)
-                    ) { Text("Lưu mẫu đào tạo thuật toán") }
+                    ) { Text("Lưu mẫu đổi ca") }
                     teachStatus?.let {
                         Text(it, color = p.highlightYellow, fontSize = 12.sp)
                     }
                     if (learnedPatterns.isNotEmpty()) {
-                        Text("Mẫu đã học (${learnedPatterns.size}): ${learnedPatterns.joinToString { it.name }}", color = p.mutedText, fontSize = 11.sp)
+                        Text("Mẫu đã học: ${learnedPatterns.joinToString { it.name }}", color = p.mutedText, fontSize = 11.sp)
                     }
                 } else {
                     Button(
@@ -1889,12 +2042,11 @@ private fun ShiftSwapDialog(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp)
                     ) {
-                        Text(if (manualConflicts.isEmpty()) "Áp dụng đổi ca" else "Vẫn áp dụng (sẽ báo đỏ)")
+                        Text(if (manualConflicts.isEmpty()) "Áp dụng đổi ca" else "Áp dụng (cảnh báo)")
                     }
                 }
             }
 
-            // Mục 8: Nút quay lại bước trước (Undo), tiến lại bước sau (Redo) và khôi phục lịch gốc
             val canUndo = remember { repo.canUndoSwap() }
             val canRedo = remember { repo.canRedoSwap() }
             var confirmResetOriginal by remember { mutableStateOf(false) }
@@ -1992,10 +2144,10 @@ private fun ImportTab(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Nhập lịch trực ca", color = p.softWhite, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Text("Nhập lịch", color = p.softWhite, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 InfoHintButton(
-                    title = "Nhập lịch trực ca",
-                    message = "Hỗ trợ đọc trực tiếp PDF (.pdf), Excel (.xlsx), Word (.docx), CSV và ảnh chụp màn hình phân ca (OCR), đồng bộ luôn nhân sự của tháng được chọn.",
+                    title = "Nhập lịch",
+                    message = "Đọc file PDF, Word, Excel, CSV và ảnh chụp màn hình (OCR), tự bóc tách lịch trực, nhân sự Kíp và các chức danh khác.",
                     onShowInfo = onShowInfo
                 )
             }
@@ -2010,7 +2162,7 @@ private fun ImportTab(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Áp dụng cho tháng:", color = p.softWhite, fontWeight = FontWeight.Medium)
+                    Text("Tháng áp dụng", color = p.softWhite, fontWeight = FontWeight.Medium)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(onClick = { targetMonth = targetMonth.minusMonths(1) }) {
                             Icon(Icons.Default.KeyboardArrowLeft, contentDescription = null, tint = p.softWhite)
@@ -2037,10 +2189,10 @@ private fun ImportTab(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Nhập từ PDF, Excel hoặc Word", color = p.softWhite, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text("Tài liệu", color = p.softWhite, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                         InfoHintButton(
-                            title = "Nhập từ PDF / Excel / Word",
-                            message = "Tự động đọc bảng có các dòng Ngày, Sáng, Chiều, Đêm cùng bảng nhân sự các kíp đi kèm nếu có cho đúng tháng đã chọn.",
+                            title = "Tài liệu",
+                            message = "Hỗ trợ PDF, Word (.docx), Excel (.xlsx), CSV. Tự động tách bảng phân ca, nhân sự Kíp và các chức danh khác.",
                             onShowInfo = onShowInfo
                         )
                     }
@@ -2049,7 +2201,7 @@ private fun ImportTab(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(14.dp)
                     ) {
-                        Text("Chọn file PDF / Excel / Word / CSV")
+                        Text("Chọn tệp")
                     }
                 }
             }
@@ -2063,10 +2215,10 @@ private fun ImportTab(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Nhập từ ảnh / ảnh chụp màn hình (OCR)", color = p.softWhite, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text("Hình ảnh", color = p.softWhite, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                         InfoHintButton(
-                            title = "Nhập từ ảnh / ảnh chụp màn hình",
-                            message = "Đọc được cả ảnh chụp màn hình cắt một phần bảng phân ca hoặc dòng/cột bị ngắt, miễn sao thấy nội dung ca trực để nạp vào lịch tháng.",
+                            title = "Hình ảnh",
+                            message = "Nhận diện chữ từ ảnh hoặc ảnh chụp màn hình bảng phân ca (kể cả ảnh chụp cắt một phần bảng).",
                             onShowInfo = onShowInfo
                         )
                     }
@@ -2075,7 +2227,7 @@ private fun ImportTab(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(14.dp)
                     ) {
-                        Text("Chọn ảnh / ảnh chụp màn hình")
+                        Text("Chọn ảnh")
                     }
                 }
             }
@@ -2098,11 +2250,15 @@ private fun SettingsTab(
     val p = LocalGlassPalette.current
     val nowMonth = YearMonth.now()
     val monthMembers = remember(settings, nowMonth) {
-        settings.effectiveKipMembersForMonth(nowMonth).toMutableMap()
+        settings.effectiveKipMembersForMonth(nowMonth).mapValues { (_, v) ->
+            OfficeScheduleParser.normalizeMemberNamesString(v)
+        }.toMutableMap()
+    }
+    val otherRolesForNowMonth = remember(settings, nowMonth) {
+        settings.monthlyOtherRolesByKip[settings.monthKey(nowMonth)].orEmpty()
     }
 
     var alarmEnabled by remember(settings) { mutableStateOf(settings.alarmEnabled) }
-    var watchSyncEnabled by remember(settings) { mutableStateOf(settings.watchSyncEnabled) }
     var morningBefore by remember(settings) { mutableStateOf(settings.morningAlarmBeforeMin.toString()) }
     var afternoonBefore by remember(settings) { mutableStateOf(settings.afternoonAlarmBeforeMin.toString()) }
     var nightBefore by remember(settings) { mutableStateOf(settings.nightAlarmBeforeMin.toString()) }
@@ -2115,12 +2271,11 @@ private fun SettingsTab(
     var showAlarmPopup by remember { mutableStateOf(false) }
     var showWatchPopup by remember { mutableStateOf(false) }
     var showCrewPopup by remember { mutableStateOf(false) }
+    var activeOtherRolesKip by remember { mutableStateOf<String?>(null) }
 
-    // Mục 1 & 2: Thu gọn danh sách báo thức tự do & tách pop-up sửa giờ khi chạm vào giờ
     var customAlarms by remember(settings) { mutableStateOf(settings.customAlarms) }
     var editingFreeAlarm by remember { mutableStateOf<CustomAlarmItem?>(null) }
 
-    // Mục 10: Bộ đếm ngược ngủ thêm / nhắc lại (mặc định 15 phút)
     var remainingNapSec by remember(settings.napCountdownEndEpochMs) {
         val remMs = (settings.napCountdownEndEpochMs - System.currentTimeMillis()).coerceAtLeast(0L)
         mutableStateOf(remMs / 1000L)
@@ -2142,21 +2297,24 @@ private fun SettingsTab(
         napMinOverride: Int = napMinutesInput.toIntOrNull()?.coerceIn(1, 180) ?: settings.napCountdownMinutes
     ): AppSettings {
         val currentKey = settings.monthKey(nowMonth)
+        val normalizedMembers = membersMap.mapValues { (_, v) ->
+            OfficeScheduleParser.normalizeMemberNamesString(v)
+        }
         val updatedMonthlyMembers = settings.monthlyKipMembers.toMutableMap().apply {
-            put(currentKey, membersMap.toMap())
+            put(currentKey, normalizedMembers)
         }
         return settings.copy(
             themeId = themeOverride.name,
             autoRandomThemeEnabled = autoRandomOverride,
             alarmEnabled = alarmEnabled,
-            watchSyncEnabled = watchSyncEnabled,
+            watchSyncEnabled = true,
             watchAutoCallEnabled = false,
             morningAlarmBeforeMin = morningBefore.toIntOrNull() ?: 60,
             afternoonAlarmBeforeMin = afternoonBefore.toIntOrNull() ?: 60,
             nightAlarmBeforeMin = nightBefore.toIntOrNull() ?: 60,
             napCountdownMinutes = napMinOverride,
             customAlarms = alarmsOverride,
-            kipMembers = membersMap.toMap(),
+            kipMembers = normalizedMembers,
             monthlyKipMembers = updatedMonthlyMembers
         )
     }
@@ -2188,8 +2346,8 @@ private fun SettingsTab(
                     fontWeight = FontWeight.Bold
                 )
                 InfoHintButton(
-                    title = "Hướng dẫn Cài đặt & Tương thích máy",
-                    message = "Chạm vào từng thẻ để mở pop-up cấu hình. Máy đang chạy: ${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} (Android ${Build.VERSION.RELEASE}). Chạm nút quyền nếu cần mở trang chạy ngầm của hãng.",
+                    title = "Cài đặt",
+                    message = "Chạm từng thẻ để mở cài đặt. Thiết bị: ${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} (Android ${Build.VERSION.RELEASE}).",
                     onShowInfo = onShowInfo
                 )
             }
@@ -2221,7 +2379,7 @@ private fun SettingsTab(
                                     .background(Brush.linearGradient(listOf(tp.heroStart, tp.accent)))
                             )
                             Text(
-                                text = if (autoRandomTheme) "Ngẫu nhiên (1 phút) ▾" else "${selectedTheme.label} ▾",
+                                text = if (autoRandomTheme) "1 phút ▾" else "${selectedTheme.label} ▾",
                                 color = p.accent,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium
@@ -2230,14 +2388,14 @@ private fun SettingsTab(
                     }
                     InfoHintButton(
                         title = "Màu ánh phản chiếu",
-                        message = "Chạm vào thẻ để mở bảng 6 màu ánh sáng phản chiếu trên các tấm kính trong suốt.",
+                        message = "Chọn tông ánh sáng phản chiếu cho giao diện kính trong suốt hoặc bật tự động đổi màu mỗi 1 phút.",
                         onShowInfo = onShowInfo
                     )
                 }
             }
         }
 
-        // Mục 5: Bỏ nút gạt Switch trên thẻ "Báo thức Kíp ..."
+        // Mục 5, 6, 10: Rút gọn nhãn "Báo thức", bỏ nút gạt Switch trên thẻ
         item {
             GlassPanel(
                 modifier = Modifier
@@ -2253,10 +2411,10 @@ private fun SettingsTab(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Báo thức Kíp ${settings.selectedKip}", color = p.softWhite, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text("Báo thức", color = p.softWhite, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                         Spacer(modifier = Modifier.height(4.dp))
                         val napTag = if (remainingNapSec > 0L) {
-                            " • Đếm ngược %02d:%02d".format(remainingNapSec / 60, remainingNapSec % 60)
+                            " • %02d:%02d".format(remainingNapSec / 60, remainingNapSec % 60)
                         } else ""
                         Text(
                             text = "Sáng ${settings.morningAlarmBeforeMin}p • Chiều ${settings.afternoonAlarmBeforeMin}p • Khuya ${settings.nightAlarmBeforeMin}p$napTag ▾",
@@ -2265,15 +2423,15 @@ private fun SettingsTab(
                         )
                     }
                     InfoHintButton(
-                        title = "Báo thức Kíp & Ngủ thêm",
-                        message = "Chạm vào thẻ để đặt số phút báo trước từng ca, cài báo thức tự do và bật bộ đếm ngược ngủ thêm (ví dụ 15 phút) rung cả điện thoại và đồng hồ khi về 0.",
+                        title = "Báo thức",
+                        message = "Cài đặt số phút báo trước từng ca, đếm ngược ngủ thêm và báo thức tự do theo ngày/giờ.",
                         onShowInfo = onShowInfo
                     )
                 }
             }
         }
 
-        // Mục 5 & 11: Bỏ nút gạt Switch trên thẻ đồng hồ & tương thích đa dòng đồng hồ
+        // Mục 5, 6, 10: Rút gọn nhãn "Rung đồng hồ", bỏ nút gạt Switch
         item {
             GlassPanel(
                 modifier = Modifier
@@ -2289,25 +2447,25 @@ private fun SettingsTab(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Đồng hồ thông minh (Huawei / Garmin / Mi...)", color = p.softWhite, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text("Rung đồng hồ", color = p.softWhite, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = if (watchSyncEnabled) "Đang bật đẩy thông báo rung đồng hồ • Chạm để tùy chọn ▾"
-                            else "Đang tắt đẩy thông báo đồng hồ • Chạm để bật/thử ▾",
-                            color = p.mutedText,
-                            fontSize = 13.sp
+                            text = "Đang bật ▾",
+                            color = p.accent,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
                         )
                     }
                     InfoHintButton(
-                        title = "Đồng bộ đồng hồ thông minh",
-                        message = "Tương thích Huawei Watch GT 6 Pro, Garmin, Xiaomi Watch/Band, Samsung Galaxy Watch, Amazfit qua thông báo hệ thống. Chạm vào thẻ để thử rung hoặc mở quyền chạy ngầm theo hãng máy.",
+                        title = "Rung đồng hồ",
+                        message = "Luôn đẩy thông báo rung sang đồng hồ thông minh (Huawei Watch GT 6 Pro, Garmin, Xiaomi, Samsung...). Có thể thử rung hoặc mở quyền chạy ngầm của máy.",
                         onShowInfo = onShowInfo
                     )
                 }
             }
         }
 
-        // Mục 6: Bỏ chữ "mặc định" & đồng bộ danh sách nhân sự theo tháng
+        // Mục 2, 6, 10: Rút gọn nhãn "Nhân sự trực ca", bỏ chữ cứng tháng/năm và "mặc định"
         item {
             val currentCrew = membersMap[settings.selectedKip].orEmpty()
             GlassPanel(
@@ -2325,14 +2483,14 @@ private fun SettingsTab(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Nhân sự trực ca (%02d/%04d)".format(nowMonth.monthValue, nowMonth.year),
+                            text = "Nhân sự trực ca",
                             color = p.softWhite,
                             fontWeight = FontWeight.Bold,
                             fontSize = 16.sp
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Kíp ${settings.selectedKip}: $currentCrew",
+                            text = currentCrew.ifBlank { "Chưa cập nhật" },
                             color = p.mutedText,
                             fontSize = 13.sp,
                             maxLines = 1
@@ -2340,8 +2498,8 @@ private fun SettingsTab(
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     InfoHintButton(
-                        title = "Nhân sự trực ca theo tháng",
-                        message = "Danh sách nhân sự tự đồng bộ theo từng tháng khi nhập lịch mới. Chạm vào thẻ để xem hoặc sửa nhân sự của tháng hiện tại.",
+                        title = "Nhân sự trực ca",
+                        message = "Cập nhật tự động theo file lịch từng tháng. Chạm để xem hoặc sửa nhân sự và chức danh khác.",
                         onShowInfo = onShowInfo
                     )
                 }
@@ -2352,7 +2510,7 @@ private fun SettingsTab(
     if (showThemePopup) {
         BouncyGlassDialog(onDismissRequest = { showThemePopup = false }) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Chọn màu ánh phản chiếu", color = p.softWhite, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text("Màu ánh phản chiếu", color = p.softWhite, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     GlassThemeId.entries.chunked(2).forEachIndexed { rowIndex, rowItems ->
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2474,6 +2632,7 @@ private fun SettingsTab(
     if (showAlarmPopup) {
         BouncyGlassDialog(onDismissRequest = { showAlarmPopup = false }) {
             val alarmScroll = rememberScrollState()
+            val dateShortFmt = DateTimeFormatter.ofPattern("dd/MM/yyyy")
             Column(
                 modifier = Modifier
                     .softVerticalFade(
@@ -2485,38 +2644,46 @@ private fun SettingsTab(
                     .verticalScroll(alarmScroll),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                // Mục 6 & 10: Tiêu đề rút gọn "Báo thức" + nút "i"
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Cài đặt Báo thức Kíp ${settings.selectedKip}",
+                        text = "Báo thức",
                         color = p.softWhite,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f)
                     )
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(
-                                if (alarmEnabled) p.accent.copy(alpha = 0.25f)
-                                else Color.White.copy(alpha = 0.08f)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (alarmEnabled) p.accent.copy(alpha = 0.25f)
+                                    else Color.White.copy(alpha = 0.08f)
+                                )
+                                .border(
+                                    1.dp,
+                                    if (alarmEnabled) p.accent else Color.White.copy(alpha = 0.22f),
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .clickable { alarmEnabled = !alarmEnabled }
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = if (alarmEnabled) "Bật" else "Tắt",
+                                color = p.softWhite,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
                             )
-                            .border(
-                                1.dp,
-                                if (alarmEnabled) p.accent else Color.White.copy(alpha = 0.22f),
-                                RoundedCornerShape(10.dp)
-                            )
-                            .clickable { alarmEnabled = !alarmEnabled }
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = if (alarmEnabled) "Bật" else "Tắt",
-                            color = p.softWhite,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
+                        }
+                        InfoHintButton(
+                            title = "Báo thức",
+                            message = "Đặt số phút báo trước từng ca, đếm ngược ngủ thêm và báo thức tự do theo ngày/giờ (dùng nhắc ngày đi làm hành chính bù công).",
+                            onShowInfo = onShowInfo
                         )
                     }
                 }
@@ -2524,26 +2691,26 @@ private fun SettingsTab(
                 OutlinedTextField(
                     value = morningBefore,
                     onValueChange = { morningBefore = it.filter { ch -> ch.isDigit() }.take(3) },
-                    label = { Text("Ca Sáng (07:00) — báo trước (phút)") },
+                    label = { Text("Ca Sáng • báo trước") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = afternoonBefore,
                     onValueChange = { afternoonBefore = it.filter { ch -> ch.isDigit() }.take(3) },
-                    label = { Text("Ca Chiều (15:00) — báo trước (phút)") },
+                    label = { Text("Ca Chiều • báo trước") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = nightBefore,
                     onValueChange = { nightBefore = it.filter { ch -> ch.isDigit() }.take(3) },
-                    label = { Text("Ca Khuya (23:00) — báo trước (phút)") },
+                    label = { Text("Ca Khuya • báo trước") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                // Mục 10: Bộ đếm ngược ngủ thêm / nhắc lại (mặc định 15 phút)
+                // Mục 10: Nhãn rút gọn "Ngủ thêm"
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2555,9 +2722,9 @@ private fun SettingsTab(
                 ) {
                     Text(
                         text = if (remainingNapSec > 0L) {
-                            "Đếm ngược ngủ thêm: %02d:%02d".format(remainingNapSec / 60, remainingNapSec % 60)
+                            "Ngủ thêm • %02d:%02d".format(remainingNapSec / 60, remainingNapSec % 60)
                         } else {
-                            "Bộ đếm ngược ngủ thêm (phút)"
+                            "Ngủ thêm"
                         },
                         color = p.highlightYellow,
                         fontSize = 13.sp,
@@ -2571,7 +2738,7 @@ private fun SettingsTab(
                         OutlinedTextField(
                             value = napMinutesInput,
                             onValueChange = { napMinutesInput = it.filter { ch -> ch.isDigit() }.take(3) },
-                            label = { Text("Số phút (vd: 15)") },
+                            label = { Text("Phút") },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
@@ -2611,7 +2778,7 @@ private fun SettingsTab(
                     }
                 }
 
-                // Mục 1 & 2: Thu gọn danh sách báo thức tự do — chỉ mở pop-up sửa giờ khi chạm vào giờ
+                // Mục 10: Báo thức tự do — thẻ 2 hàng (hàng trên: ngày + giờ; hàng dưới: nội dung tô đậm)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2627,7 +2794,7 @@ private fun SettingsTab(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Báo thức tự do (chạm giờ để sửa)",
+                            text = "Báo thức tự do",
                             color = p.softWhite,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold
@@ -2643,6 +2810,7 @@ private fun SettingsTab(
                                         hour = 6,
                                         minute = 0,
                                         label = "",
+                                        targetDate = LocalDate.now().toString(),
                                         repeatDaily = false,
                                         enabled = true
                                     )
@@ -2656,6 +2824,14 @@ private fun SettingsTab(
                     }
 
                     customAlarms.forEach { item ->
+                        val parsedDate = item.targetDate?.let {
+                            try { LocalDate.parse(it) } catch (_: Exception) { null }
+                        }
+                        val topDateTimeText = if (parsedDate != null) {
+                            "%02d:%02d • ${parsedDate.format(dateShortFmt)}".format(item.hour, item.minute)
+                        } else {
+                            "%02d:%02d".format(item.hour, item.minute)
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2668,16 +2844,25 @@ private fun SettingsTab(
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clickable { editingFreeAlarm = item }
+                                    .clickable { editingFreeAlarm = item },
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
+                                // Hàng trên: ngày tháng năm cùng giờ
                                 Text(
-                                    text = "%02d:%02d".format(item.hour, item.minute),
+                                    text = topDateTimeText,
                                     color = p.highlightYellow,
-                                    fontSize = 16.sp,
+                                    fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold
                                 )
+                                // Hàng dưới: nội dung ngắn gọn tô đậm (mặc định trống nếu chưa nhập)
                                 if (item.label.isNotBlank()) {
-                                    Text(item.label, color = p.mutedText, fontSize = 11.sp, maxLines = 1)
+                                    Text(
+                                        text = item.label,
+                                        color = p.softWhite,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
                                 }
                             }
                             Box(
@@ -2715,15 +2900,46 @@ private fun SettingsTab(
         }
     }
 
-    // Mục 2: Pop-up riêng khi chạm vào giờ báo thức tự do
+    // Mục 10: Pop-up chỉnh báo thức tự do — chọn ngày + giờ + phút + ô nội dung để trống mặc định
     editingFreeAlarm?.let { target ->
+        val initialDate = target.targetDate?.let {
+            try { LocalDate.parse(it) } catch (_: Exception) { LocalDate.now() }
+        } ?: LocalDate.now()
+
+        var pickedDate by remember(target.id) { mutableStateOf(initialDate) }
         var hText by remember(target.id) { mutableStateOf(target.hour.toString().padStart(2, '0')) }
         var mText by remember(target.id) { mutableStateOf(target.minute.toString().padStart(2, '0')) }
         var labelText by remember(target.id) { mutableStateOf(target.label) }
+        val pickerDateFmt = DateTimeFormatter.ofPattern("dd/MM/yyyy")
 
         BouncyGlassDialog(onDismissRequest = { editingFreeAlarm = null }) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Chỉnh giờ báo thức", color = p.softWhite, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text("Báo thức tự do", color = p.softWhite, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.White.copy(alpha = 0.08f))
+                        .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = { pickedDate = pickedDate.minusDays(1) }, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Default.KeyboardArrowLeft, contentDescription = null, tint = p.softWhite)
+                    }
+                    Text(
+                        text = pickedDate.format(pickerDateFmt),
+                        color = p.highlightYellow,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    IconButton(onClick = { pickedDate = pickedDate.plusDays(1) }, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Default.KeyboardArrowRight, contentDescription = null, tint = p.softWhite)
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -2731,22 +2947,22 @@ private fun SettingsTab(
                     OutlinedTextField(
                         value = hText,
                         onValueChange = { hText = it.filter { ch -> ch.isDigit() }.take(2) },
-                        label = { Text("Giờ (0-23)") },
+                        label = { Text("Giờ") },
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
                     OutlinedTextField(
                         value = mText,
                         onValueChange = { mText = it.filter { ch -> ch.isDigit() }.take(2) },
-                        label = { Text("Phút (0-59)") },
+                        label = { Text("Phút") },
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
                 }
                 OutlinedTextField(
                     value = labelText,
-                    onValueChange = { labelText = it.take(40) },
-                    label = { Text("Nhãn báo thức (tùy chọn)") },
+                    onValueChange = { labelText = it.take(50) },
+                    label = { Text("Nội dung") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -2758,6 +2974,7 @@ private fun SettingsTab(
                         val updatedItem = target.copy(
                             hour = validH,
                             minute = validM,
+                            targetDate = pickedDate.toString(),
                             label = labelText.trim()
                         )
                         customAlarms = customAlarms.map { if (it.id == target.id) updatedItem else it }
@@ -2770,6 +2987,7 @@ private fun SettingsTab(
         }
     }
 
+    // Mục 5, 8, 9, 10: Luôn bật đẩy rung đồng hồ, xóa nút/tùy chọn tắt, rút gọn tiêu đề
     if (showWatchPopup) {
         BouncyGlassDialog(onDismissRequest = { showWatchPopup = false }) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -2779,7 +2997,7 @@ private fun SettingsTab(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Đồng bộ đồng hồ & quyền máy",
+                        text = "Rung đồng hồ",
                         color = p.softWhite,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
@@ -2787,46 +3005,28 @@ private fun SettingsTab(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     InfoHintButton(
-                        title = "Rung đồng hồ đa hãng",
-                        message = "Đẩy thông báo chuẩn tin nhắn (CATEGORY_MESSAGE) để Huawei Watch GT 6 Pro, Garmin, Xiaomi, Samsung, Amazfit đều rung. Nếu máy bị chặn chạy ngầm, chạm 'Quyền máy' để mở cài đặt tương ứng hãng ${Build.MANUFACTURER}.",
+                        title = "Rung đồng hồ",
+                        message = "Tính năng đẩy rung đồng hồ luôn bật để bảo đảm an toàn báo thức. Có thể mở Quyền chạy ngầm theo hãng ${Build.MANUFACTURER}.",
                         onShowInfo = onShowInfo
                     )
                 }
 
-                Row(
+                OutlinedButton(
+                    onClick = onOpenDevicePermissionGuide,
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    shape = RoundedCornerShape(12.dp)
                 ) {
-                    OutlinedButton(
-                        onClick = { watchSyncEnabled = !watchSyncEnabled },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Text(
-                            text = if (watchSyncEnabled) "Đẩy đồng hồ: BẬT" else "Đẩy đồng hồ: TẮT",
-                            color = p.softWhite,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = onOpenDevicePermissionGuide,
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Text(
-                            text = "Quyền chạy ngầm",
-                            color = p.accent,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
+                    Text(
+                        text = "Quyền chạy ngầm",
+                        color = p.accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
 
                 DialogActionBar(
-                    primaryLabel = "Thử rung đồng hồ",
+                    primaryLabel = "Thử rung",
                     onPrimary = {
-                        watchSyncEnabled = true
                         onSave(buildUpdatedSettings())
                         showWatchPopup = false
                         onTestWatchNotification()
@@ -2841,6 +3041,7 @@ private fun SettingsTab(
         }
     }
 
+    // Mục 2, 3, 6, 7, 10: Nhân sự trực ca (bỏ chữ cứng tháng/năm & "mặc định", chuẩn hóa dấu phẩy, nút Nhân Sự Khác)
     if (showCrewPopup) {
         BouncyGlassDialog(onDismissRequest = { showCrewPopup = false }) {
             val crewScroll = rememberScrollState()
@@ -2856,28 +3057,56 @@ private fun SettingsTab(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Nhân sự trực ca (%02d/%04d)".format(nowMonth.monthValue, nowMonth.year),
+                    text = "Nhân sự trực ca",
                     color = p.softWhite,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold
                 )
                 DefaultScheduleData.ALL_KIPS.forEach { kip ->
-                    var text by remember(membersMap, kip) { mutableStateOf(membersMap[kip].orEmpty()) }
-                    OutlinedTextField(
-                        value = text,
-                        onValueChange = {
-                            text = it
-                            val nextMap = membersMap.toMutableMap().apply { put(kip, it) }
-                            membersMap = nextMap
-                        },
-                        label = { Text("Thành viên Kíp $kip") },
-                        modifier = Modifier.fillMaxWidth(),
-                        maxLines = 2
-                    )
+                    var text by remember(membersMap, kip) {
+                        mutableStateOf(OfficeScheduleParser.normalizeMemberNamesString(membersMap[kip].orEmpty()))
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(
+                            value = text,
+                            onValueChange = {
+                                text = it
+                                val nextMap = membersMap.toMutableMap().apply { put(kip, it) }
+                                membersMap = nextMap
+                            },
+                            label = { Text("Kíp $kip") },
+                            modifier = Modifier.fillMaxWidth(),
+                            maxLines = 3
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(p.accent.copy(alpha = 0.22f))
+                                    .border(1.dp, p.accent.copy(alpha = 0.72f), RoundedCornerShape(10.dp))
+                                    .clickable { activeOtherRolesKip = kip }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = "Nhân Sự Khác",
+                                    color = p.softWhite,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
                 }
                 DialogActionBar(
-                    primaryLabel = "Lưu danh sách",
+                    primaryLabel = "Lưu",
                     onPrimary = {
+                        membersMap = membersMap.mapValues { (_, v) ->
+                            OfficeScheduleParser.normalizeMemberNamesString(v)
+                        }.toMutableMap()
                         onSave(buildUpdatedSettings())
                         showCrewPopup = false
                     },
@@ -2886,6 +3115,15 @@ private fun SettingsTab(
                 )
             }
         }
+    }
+
+    activeOtherRolesKip?.let { targetKip ->
+        val normalizedKip = targetKip.trim().uppercase()
+        OtherRolesDialog(
+            kip = normalizedKip,
+            roles = otherRolesForNowMonth[normalizedKip].orEmpty(),
+            onDismiss = { activeOtherRolesKip = null }
+        )
     }
 }
 
