@@ -165,6 +165,24 @@ private fun formatNamesNewlineAfterComma(raw: String): String {
     }.joinToString("\n")
 }
 
+private fun sortCustomAlarmsChronologically(items: List<CustomAlarmItem>): List<CustomAlarmItem> {
+    return items.sortedWith { a, b ->
+        val dateA = a.targetDate?.let {
+            try { LocalDate.parse(it) } catch (_: Exception) { null }
+        } ?: LocalDate.MAX
+        val dateB = b.targetDate?.let {
+            try { LocalDate.parse(it) } catch (_: Exception) { null }
+        } ?: LocalDate.MAX
+        val cmpDate = dateA.compareTo(dateB)
+        if (cmpDate != 0) return@sortedWith cmpDate
+        val cmpHour = a.hour.compareTo(b.hour)
+        if (cmpHour != 0) return@sortedWith cmpHour
+        val cmpMin = a.minute.compareTo(b.minute)
+        if (cmpMin != 0) return@sortedWith cmpMin
+        a.label.compareTo(b.label)
+    }
+}
+
 private data class AlarmNotificationPayload(
     val title: String,
     val message: String
@@ -396,14 +414,15 @@ fun MainScreen(
     }
 
     val palette = LocalGlassPalette.current
-    val topSmoothHarmonyBrush = Brush.verticalGradient(
-        0.00f to Color(0xFF0A1220).copy(alpha = 0.72f),
-        0.08f to palette.heroStart.copy(alpha = 0.34f),
-        0.18f to palette.reflectionPrimary.copy(alpha = 0.16f),
-        0.32f to palette.reflectionSecondary.copy(alpha = 0.06f),
-        0.55f to Color.Transparent,
-        0.85f to palette.reflectionSecondary.copy(alpha = 0.10f),
-        1.00f to Color(0xFF09101C).copy(alpha = 0.58f)
+    val edgeToEdgeBlendBrush = Brush.verticalGradient(
+        0.00f to palette.heroStart.copy(alpha = 0.22f),
+        0.06f to palette.heroStart.copy(alpha = 0.16f),
+        0.14f to palette.reflectionPrimary.copy(alpha = 0.10f),
+        0.26f to palette.reflectionSecondary.copy(alpha = 0.05f),
+        0.48f to Color.Transparent,
+        0.76f to palette.reflectionPrimary.copy(alpha = 0.05f),
+        0.90f to palette.reflectionSecondary.copy(alpha = 0.11f),
+        1.00f to palette.heroEnd.copy(alpha = 0.22f)
     )
 
     LiquidGlassBackdrop {
@@ -411,7 +430,7 @@ fun MainScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(topSmoothHarmonyBrush)
+                .background(edgeToEdgeBlendBrush)
         )
         Column(
             modifier = Modifier
@@ -1324,34 +1343,6 @@ private fun CalendarTab(
             }
         }
 
-        if (kipConflicts.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(6.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFFEF4444).copy(alpha = 0.22f))
-                    .border(1.dp, Color(0xFFEF4444).copy(alpha = 0.85f), RoundedCornerShape(12.dp))
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "Cảnh báo nghỉ dưới 12h (tối thiểu 2 ca):",
-                        color = Color(0xFFFCA5A5),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    kipConflicts.take(3).forEach { c ->
-                        Text(
-                            text = "• ${c.summary()}",
-                            color = Color.White,
-                            fontSize = 11.sp
-                        )
-                    }
-                }
-            }
-        }
-
         val daysInMonth = (1..currentMonth.lengthOfMonth()).toList()
         BoxWithConstraints(
             modifier = Modifier
@@ -1572,28 +1563,13 @@ private fun ShiftZoneCard(
 }
 
 @Composable
-private fun EditableOtherRolesDialog(
+private fun OtherRolesSummaryDialog(
     kip: String,
-    initialRoles: List<RolePersonnelEntry>,
-    onDismiss: () -> Unit,
-    onSaveRoles: (List<RolePersonnelEntry>) -> Unit
+    roles: List<RolePersonnelEntry>,
+    onDismiss: () -> Unit
 ) {
     val p = LocalGlassPalette.current
     val cleanKip = kip.trim().uppercase()
-    var editableEntries by remember(cleanKip, initialRoles) {
-        mutableStateOf(
-            if (initialRoles.isNotEmpty()) {
-                initialRoles.map {
-                    RolePersonnelEntry(
-                        roleTitle = it.roleTitle,
-                        membersText = formatNamesNewlineAfterComma(it.membersText)
-                    )
-                }
-            } else {
-                listOf(RolePersonnelEntry(roleTitle = "", membersText = ""))
-            }
-        )
-    }
 
     BouncyGlassDialog(onDismissRequest = onDismiss) {
         val scroll = rememberScrollState()
@@ -1606,111 +1582,59 @@ private fun EditableOtherRolesDialog(
                     bottomFade = UNIFORM_EDGE_FADE
                 )
                 .verticalScroll(scroll),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Nhân sự khác • Kíp $cleanKip",
-                    color = p.softWhite,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(p.accent.copy(alpha = 0.24f))
-                        .border(1.dp, p.accent.copy(alpha = 0.72f), RoundedCornerShape(10.dp))
-                        .clickable {
-                            editableEntries = editableEntries + RolePersonnelEntry(roleTitle = "", membersText = "")
-                        }
-                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                ) {
-                    Text(
-                        text = "+ Chức danh",
-                        color = Color.White,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
+            Text(
+                text = "Nhân sự khác • Kíp $cleanKip",
+                color = p.softWhite,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold
+            )
 
-            editableEntries.forEachIndexed { idx, entry ->
-                Column(
+            if (roles.isEmpty()) {
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .background(Color.White.copy(alpha = 0.08f))
                         .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(12.dp))
-                        .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                        .padding(12.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedTextField(
-                            value = entry.roleTitle,
-                            onValueChange = { updatedTitle ->
-                                editableEntries = editableEntries.mapIndexed { i, item ->
-                                    if (i == idx) item.copy(roleTitle = updatedTitle) else item
-                                }
-                            },
-                            label = { Text("Chức danh", maxLines = 1, fontSize = 11.sp) },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(Color(0xFFEF4444).copy(alpha = 0.20f))
-                                .border(1.dp, Color(0xFFEF4444).copy(alpha = 0.6f), RoundedCornerShape(9.dp))
-                                .clickable {
-                                    val filtered = editableEntries.filterIndexed { i, _ -> i != idx }
-                                    editableEntries = filtered.ifEmpty {
-                                        listOf(RolePersonnelEntry(roleTitle = "", membersText = ""))
-                                    }
-                                }
-                                .padding(horizontal = 8.dp, vertical = 6.dp)
-                        ) {
-                            Text("Xóa", color = Color(0xFFFCA5A5), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = entry.membersText,
-                        onValueChange = { updatedMembers ->
-                            editableEntries = editableEntries.mapIndexed { i, item ->
-                                if (i == idx) item.copy(membersText = updatedMembers) else item
-                            }
-                        },
-                        label = { Text("Nhân sự", maxLines = 1, fontSize = 11.sp) },
-                        minLines = 2,
-                        maxLines = 5,
-                        modifier = Modifier.fillMaxWidth()
+                    Text(
+                        text = "Chưa có dữ liệu chức danh khác cho Kíp $cleanKip.",
+                        color = p.mutedText,
+                        fontSize = 13.sp
                     )
+                }
+            } else {
+                roles.forEach { entry ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = entry.roleTitle.ifBlank { "Chức danh khác" },
+                            color = p.highlightYellow,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = formatNamesNewlineAfterComma(entry.membersText),
+                            color = p.softWhite,
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp
+                        )
+                    }
                 }
             }
 
             DialogActionBar(
-                primaryLabel = "Lưu",
-                onPrimary = {
-                    val sanitized = editableEntries
-                        .map { item ->
-                            RolePersonnelEntry(
-                                roleTitle = item.roleTitle.trim().replace(Regex("\\s+"), " "),
-                                membersText = cleanNames(item.membersText)
-                            )
-                        }
-                        .filter { it.roleTitle.isNotBlank() || it.membersText.isNotBlank() }
-                    onSaveRoles(sanitized)
-                    onDismiss()
-                },
-                dismissLabel = "Hủy",
+                dismissLabel = "Đóng",
                 onDismiss = onDismiss
             )
         }
@@ -1718,64 +1642,39 @@ private fun EditableOtherRolesDialog(
 }
 
 @Composable
-private fun ShiftAssignmentRow(
-    kipValue: String,
-    onKipChange: (String) -> Unit,
-    kipLabel: String,
+private fun CompactCrewBoxWithOtherRoles(
+    boxTitle: String,
     membersValue: String,
     onMembersChange: (String) -> Unit,
-    membersLabel: String,
     onOpenOtherRoles: () -> Unit
 ) {
     val p = LocalGlassPalette.current
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        OutlinedTextField(
-            value = "Kíp ${kipValue.trim().uppercase()}",
-            onValueChange = { raw: String ->
-                val stripped = raw.removePrefix("Kíp").removePrefix("KÍP").removePrefix("Kip").trim()
-                val cleaned = stripped.uppercase().filter { it.isLetter() }.take(1)
-                onKipChange(cleaned)
-            },
-            label = { Text(kipLabel, maxLines = 1, fontSize = 11.sp) },
-            singleLine = true,
-            textStyle = TextStyle(
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold
-            ),
-            modifier = Modifier.fillMaxWidth()
-        )
-
+    Box(modifier = Modifier.fillMaxWidth()) {
         OutlinedTextField(
             value = membersValue,
-            onValueChange = { updated: String -> onMembersChange(updated) },
-            label = { Text(membersLabel, maxLines = 1, fontSize = 11.sp) },
-            minLines = 2,
-            maxLines = 5,
+            onValueChange = onMembersChange,
+            label = { Text(boxTitle, maxLines = 1, fontSize = 12.sp, fontWeight = FontWeight.Bold) },
+            minLines = 3,
+            maxLines = 6,
             modifier = Modifier.fillMaxWidth()
         )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 8.dp, bottom = 8.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(p.accent.copy(alpha = 0.26f))
+                .border(1.dp, p.accent.copy(alpha = 0.78f), RoundedCornerShape(9.dp))
+                .clickable(onClick = onOpenOtherRoles)
+                .padding(horizontal = 9.dp, vertical = 4.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(p.accent.copy(alpha = 0.22f))
-                    .border(1.dp, p.accent.copy(alpha = 0.72f), RoundedCornerShape(10.dp))
-                    .clickable(onClick = onOpenOtherRoles)
-                    .padding(horizontal = 10.dp, vertical = 5.dp)
-            ) {
-                Text(
-                    text = "Nhân Sự Khác",
-                    color = p.softWhite,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1
-                )
-            }
+            Text(
+                text = "Nhân Sự Khác",
+                color = p.softWhite,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
         }
     }
 }
@@ -1843,7 +1742,7 @@ private fun EditDayDialog(
                 Spacer(modifier = Modifier.width(8.dp))
                 InfoHintButton(
                     title = "Sửa ca",
-                    message = "Chỉnh Kíp, nhân sự trực ca (mỗi người một dòng sau dấu phẩy) và bấm Nhân Sự Khác để xem hoặc nhập chức danh khác.",
+                    message = "Chỉnh trực tiếp danh sách nhân sự từng ca (mỗi người một dòng sau dấu phẩy) và bấm Nhân Sự Khác trong góc ô để xem chức danh khác.",
                     onShowInfo = onShowInfo
                 )
             }
@@ -1853,18 +1752,10 @@ private fun EditDayDialog(
                 zoneTint = Color(0xFF10B981),
                 borderTint = Color(0xFF34D399)
             ) {
-                ShiftAssignmentRow(
-                    kipValue = morning,
-                    onKipChange = { newKip ->
-                        morning = newKip
-                        if (newKip in settings.kipMembers) {
-                            morningMembers = defaultMembersFor(newKip)
-                        }
-                    },
-                    kipLabel = "Kíp trực",
+                CompactCrewBoxWithOtherRoles(
+                    boxTitle = "Kíp ${morning.trim().uppercase().ifEmpty { "-" }}",
                     membersValue = morningMembers,
                     onMembersChange = { updated -> morningMembers = updated },
-                    membersLabel = "Người đi ca",
                     onOpenOtherRoles = { activeOtherRolesKip = morning.ifBlank { settings.selectedKip } }
                 )
             }
@@ -1874,18 +1765,10 @@ private fun EditDayDialog(
                 zoneTint = Color(0xFFF59E0B),
                 borderTint = Color(0xFFFBBF24)
             ) {
-                ShiftAssignmentRow(
-                    kipValue = afternoon,
-                    onKipChange = { newKip ->
-                        afternoon = newKip
-                        if (newKip in settings.kipMembers) {
-                            afternoonMembers = defaultMembersFor(newKip)
-                        }
-                    },
-                    kipLabel = "Kíp trực",
+                CompactCrewBoxWithOtherRoles(
+                    boxTitle = "Kíp ${afternoon.trim().uppercase().ifEmpty { "-" }}",
                     membersValue = afternoonMembers,
                     onMembersChange = { updated -> afternoonMembers = updated },
-                    membersLabel = "Người đi ca",
                     onOpenOtherRoles = { activeOtherRolesKip = afternoon.ifBlank { settings.selectedKip } }
                 )
             }
@@ -1895,18 +1778,10 @@ private fun EditDayDialog(
                 zoneTint = Color(0xFF6366F1),
                 borderTint = Color(0xFF818CF8)
             ) {
-                ShiftAssignmentRow(
-                    kipValue = night,
-                    onKipChange = { newKip ->
-                        night = newKip
-                        if (newKip in settings.kipMembers) {
-                            nightMembers = defaultMembersFor(newKip)
-                        }
-                    },
-                    kipLabel = "Kíp trực",
+                CompactCrewBoxWithOtherRoles(
+                    boxTitle = "Kíp ${night.trim().uppercase().ifEmpty { "-" }}",
                     membersValue = nightMembers,
                     onMembersChange = { updated -> nightMembers = updated },
-                    membersLabel = "Người đi ca",
                     onOpenOtherRoles = { activeOtherRolesKip = night.ifBlank { settings.selectedKip } }
                 )
             }
@@ -1944,11 +1819,10 @@ private fun EditDayDialog(
 
     activeOtherRolesKip?.let { targetKip ->
         val normalizedKip = targetKip.trim().uppercase()
-        EditableOtherRolesDialog(
+        OtherRolesSummaryDialog(
             kip = normalizedKip,
-            initialRoles = otherRolesByKip[normalizedKip].orEmpty(),
-            onDismiss = { activeOtherRolesKip = null },
-            onSaveRoles = { updatedRoles -> onSaveOtherRoles(normalizedKip, updatedRoles) }
+            roles = otherRolesByKip[normalizedKip].orEmpty(),
+            onDismiss = { activeOtherRolesKip = null }
         )
     }
 }
@@ -1973,6 +1847,10 @@ private fun ShiftSwapDialog(
     val myKip = selectedMonthKip
     var mode by remember { mutableIntStateOf(0) }
     var confirmDeleteMonth by remember { mutableStateOf(false) }
+
+    val swapConflicts = remember(allSchedules, myKip) {
+        ShiftSwapEngine.findConflictsForKip(allSchedules, myKip)
+    }
 
     val myShiftOptions = remember(allSchedules, myKip, initialDate) {
         val list = mutableListOf<Pair<LocalDate, ShiftType>>()
@@ -2060,6 +1938,33 @@ private fun ShiftSwapDialog(
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold
             )
+
+            if (swapConflicts.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFFEF4444).copy(alpha = 0.22f))
+                        .border(1.dp, Color(0xFFEF4444).copy(alpha = 0.85f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Cảnh báo nghỉ dưới 12h (tối thiểu 2 ca):",
+                            color = Color(0xFFFCA5A5),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        swapConflicts.take(3).forEach { c ->
+                            Text(
+                                text = "• ${c.summary()}",
+                                color = Color.White,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -2694,7 +2599,9 @@ private fun SettingsTab(
     var showCrewPopup by remember { mutableStateOf(false) }
     var activeOtherRolesKip by remember { mutableStateOf<String?>(null) }
 
-    var customAlarms by remember(settings) { mutableStateOf(settings.customAlarms) }
+    var customAlarms by remember(settings) {
+        mutableStateOf(sortCustomAlarmsChronologically(settings.customAlarms))
+    }
     var editingFreeAlarm by remember { mutableStateOf<CustomAlarmItem?>(null) }
 
     var remainingNapSec by remember(settings.napCountdownEndEpochMs) {
@@ -2761,7 +2668,7 @@ private fun SettingsTab(
             afternoonAlarmBeforeMin = afternoonBefore.toIntOrNull() ?: 60,
             nightAlarmBeforeMin = nightBefore.toIntOrNull() ?: 60,
             napCountdownMinutes = napMinOverride,
-            customAlarms = alarmsOverride,
+            customAlarms = sortCustomAlarmsChronologically(alarmsOverride),
             kipMembers = normalizedMembers,
             monthlyKipMembers = updatedMonthlyMembers
         )
@@ -3307,7 +3214,7 @@ private fun SettingsTab(
                                         repeatDaily = false,
                                         enabled = true
                                     )
-                                    customAlarms = customAlarms + newItem
+                                    customAlarms = sortCustomAlarmsChronologically(customAlarms + newItem)
                                     editingFreeAlarm = newItem
                                 }
                                 .padding(horizontal = 10.dp, vertical = 5.dp)
@@ -3363,7 +3270,9 @@ private fun SettingsTab(
                                     .background(Color(0xFFEF4444).copy(alpha = 0.20f))
                                     .border(1.dp, Color(0xFFEF4444).copy(alpha = 0.6f), RoundedCornerShape(9.dp))
                                     .clickable {
-                                        customAlarms = customAlarms.filterNot { it.id == item.id }
+                                        customAlarms = sortCustomAlarmsChronologically(
+                                            customAlarms.filterNot { it.id == item.id }
+                                        )
                                     }
                                     .padding(horizontal = 8.dp, vertical = 4.dp)
                             ) {
@@ -3500,7 +3409,9 @@ private fun SettingsTab(
                             targetDate = finalDate.toString(),
                             label = labelText.trim()
                         )
-                        customAlarms = customAlarms.map { if (it.id == target.id) updatedItem else it }
+                        customAlarms = sortCustomAlarmsChronologically(
+                            customAlarms.map { if (it.id == target.id) updatedItem else it }
+                        )
                         editingFreeAlarm = null
                     },
                     dismissLabel = "Hủy",
@@ -3558,41 +3469,16 @@ private fun SettingsTab(
                     var text by remember(membersMap, kip) {
                         mutableStateOf(formatNamesNewlineAfterComma(membersMap[kip].orEmpty()))
                     }
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedTextField(
-                            value = text,
-                            onValueChange = { updatedText ->
-                                text = updatedText
-                                val nextMap = membersMap.toMutableMap().apply { put(kip, updatedText) }
-                                membersMap = nextMap
-                            },
-                            label = { Text("Kíp $kip") },
-                            modifier = Modifier.fillMaxWidth(),
-                            minLines = 2,
-                            maxLines = 5
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(p.accent.copy(alpha = 0.22f))
-                                    .border(1.dp, p.accent.copy(alpha = 0.72f), RoundedCornerShape(10.dp))
-                                    .clickable { activeOtherRolesKip = kip }
-                                    .padding(horizontal = 10.dp, vertical = 5.dp)
-                            ) {
-                                Text(
-                                    text = "Nhân Sự Khác",
-                                    color = p.softWhite,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1
-                                )
-                            }
-                        }
-                    }
+                    CompactCrewBoxWithOtherRoles(
+                        boxTitle = "Kíp $kip",
+                        membersValue = text,
+                        onMembersChange = { updatedText ->
+                            text = updatedText
+                            val nextMap = membersMap.toMutableMap().apply { put(kip, updatedText) }
+                            membersMap = nextMap
+                        },
+                        onOpenOtherRoles = { activeOtherRolesKip = kip }
+                    )
                 }
                 DialogActionBar(
                     primaryLabel = "Lưu",
@@ -3610,14 +3496,10 @@ private fun SettingsTab(
 
     activeOtherRolesKip?.let { targetKip ->
         val normalizedKip = targetKip.trim().uppercase()
-        EditableOtherRolesDialog(
+        OtherRolesSummaryDialog(
             kip = normalizedKip,
-            initialRoles = otherRolesForNowMonth[normalizedKip].orEmpty(),
-            onDismiss = { activeOtherRolesKip = null },
-            onSaveRoles = { updatedRoles ->
-                repo.saveMonthOtherRolesForKip(nowMonth, normalizedKip, updatedRoles)
-                onSave(repo.getSettings())
-            }
+            roles = otherRolesForNowMonth[normalizedKip].orEmpty(),
+            onDismiss = { activeOtherRolesKip = null }
         )
     }
 }
