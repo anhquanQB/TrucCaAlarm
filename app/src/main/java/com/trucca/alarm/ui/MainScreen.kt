@@ -396,21 +396,14 @@ fun MainScreen(
     }
 
     val palette = LocalGlassPalette.current
-    val topBlendBrush = Brush.verticalGradient(
-        colors = listOf(
-            palette.heroStart.copy(alpha = 0.42f),
-            palette.reflectionPrimary.copy(alpha = 0.24f),
-            palette.reflectionSecondary.copy(alpha = 0.08f),
-            Color.Transparent
-        )
-    )
-    val screenHarmonyBrush = Brush.verticalGradient(
-        colors = listOf(
-            Color.Transparent,
-            palette.reflectionPrimary.copy(alpha = 0.06f),
-            palette.reflectionSecondary.copy(alpha = 0.14f),
-            palette.heroEnd.copy(alpha = 0.26f)
-        )
+    val topSmoothHarmonyBrush = Brush.verticalGradient(
+        0.00f to Color(0xFF0A1220).copy(alpha = 0.72f),
+        0.08f to palette.heroStart.copy(alpha = 0.34f),
+        0.18f to palette.reflectionPrimary.copy(alpha = 0.16f),
+        0.32f to palette.reflectionSecondary.copy(alpha = 0.06f),
+        0.55f to Color.Transparent,
+        0.85f to palette.reflectionSecondary.copy(alpha = 0.10f),
+        1.00f to Color(0xFF09101C).copy(alpha = 0.58f)
     )
 
     LiquidGlassBackdrop {
@@ -418,12 +411,11 @@ fun MainScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(screenHarmonyBrush)
+                .background(topSmoothHarmonyBrush)
         )
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(topBlendBrush)
                 .statusBarsPadding()
         ) {
             HorizontalPager(
@@ -495,6 +487,10 @@ fun MainScreen(
                                 schedulesVersion++
                                 onSchedulesUpdated()
                             }
+                        },
+                        onOtherRolesChanged = {
+                            schedulesVersion++
+                            onSchedulesUpdated()
                         }
                     )
                     2 -> ImportTab(
@@ -768,7 +764,7 @@ private fun HomeTab(
         modifier = Modifier
             .fillMaxSize()
             .softVerticalFade(
-                showTopFade = homeListState.canScrollBackward,
+                showTopFade = true,
                 showBottomFade = homeListState.canScrollForward,
                 topFade = UNIFORM_EDGE_FADE,
                 bottomFade = UNIFORM_EDGE_FADE
@@ -1225,7 +1221,8 @@ private fun CalendarTab(
     onRedoLastSwap: () -> Unit,
     onRestoreOriginal: () -> Unit,
     onDeleteMonth: (YearMonth) -> Unit,
-    onKeepRecentTwoMonths: () -> Unit
+    onKeepRecentTwoMonths: () -> Unit,
+    onOtherRolesChanged: () -> Unit
 ) {
     val p = LocalGlassPalette.current
     val today = LocalDate.now()
@@ -1266,6 +1263,12 @@ private fun CalendarTab(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .softVerticalFade(
+                showTopFade = true,
+                showBottomFade = false,
+                topFade = UNIFORM_EDGE_FADE,
+                bottomFade = 0.dp
+            )
             .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 0.dp)
     ) {
         Row(
@@ -1457,8 +1460,7 @@ private fun CalendarTab(
             },
             onSaveOtherRoles = { kip, updatedRoles ->
                 repo.saveMonthOtherRolesForKip(dayYm, kip, updatedRoles)
-                schedulesVersion++
-                onSchedulesUpdated()
+                onOtherRolesChanged()
             }
         )
     }
@@ -2534,7 +2536,7 @@ private fun ImportTab(
         modifier = Modifier
             .fillMaxSize()
             .softVerticalFade(
-                showTopFade = importListState.canScrollBackward,
+                showTopFade = true,
                 showBottomFade = importListState.canScrollForward,
                 topFade = UNIFORM_EDGE_FADE,
                 bottomFade = UNIFORM_EDGE_FADE
@@ -2773,7 +2775,7 @@ private fun SettingsTab(
         modifier = Modifier
             .fillMaxSize()
             .softVerticalFade(
-                showTopFade = settingsListState.canScrollBackward,
+                showTopFade = true,
                 showBottomFade = settingsListState.canScrollForward,
                 topFade = UNIFORM_EDGE_FADE,
                 bottomFade = UNIFORM_EDGE_FADE
