@@ -1,5 +1,6 @@
 package com.trucca.alarm.ui
 
+import android.app.Activity
 import android.os.Build
 import android.view.WindowManager
 import androidx.compose.animation.animateColorAsState
@@ -90,6 +91,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import com.trucca.alarm.data.ScheduleRepository
 import com.trucca.alarm.model.ActiveShiftInfo
 import com.trucca.alarm.model.AppSettings
@@ -386,6 +388,24 @@ fun MainScreen(
     onCancelNapCountdown: () -> Unit = {},
     onOpenDevicePermissionGuide: () -> Unit = {}
 ) {
+    val hostView = LocalView.current
+    SideEffect {
+        val win = (hostView.context as? Activity)?.window
+        if (win != null) {
+            WindowCompat.setDecorFitsSystemWindows(win, false)
+            win.statusBarColor = android.graphics.Color.TRANSPARENT
+            win.navigationBarColor = android.graphics.Color.TRANSPARENT
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                win.isStatusBarContrastEnforced = false
+                win.isNavigationBarContrastEnforced = false
+            }
+            WindowCompat.getInsetsController(win, hostView).apply {
+                isAppearanceLightStatusBars = false
+                isAppearanceLightNavigationBars = false
+            }
+        }
+    }
+
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { 4 })
     val coroutineScope = rememberCoroutineScope()
     var now by remember { mutableStateOf(LocalDateTime.now()) }
@@ -414,15 +434,16 @@ fun MainScreen(
     }
 
     val palette = LocalGlassPalette.current
-    val edgeToEdgeBlendBrush = Brush.verticalGradient(
-        0.00f to palette.heroStart.copy(alpha = 0.22f),
-        0.06f to palette.heroStart.copy(alpha = 0.16f),
-        0.14f to palette.reflectionPrimary.copy(alpha = 0.10f),
-        0.26f to palette.reflectionSecondary.copy(alpha = 0.05f),
-        0.48f to Color.Transparent,
-        0.76f to palette.reflectionPrimary.copy(alpha = 0.05f),
-        0.90f to palette.reflectionSecondary.copy(alpha = 0.11f),
-        1.00f to palette.heroEnd.copy(alpha = 0.22f)
+    val edgeToEdgeSeamlessBrush = Brush.verticalGradient(
+        0.00f to palette.reflectionPrimary.copy(alpha = 0.08f),
+        0.05f to palette.reflectionPrimary.copy(alpha = 0.07f),
+        0.12f to palette.reflectionSecondary.copy(alpha = 0.05f),
+        0.22f to palette.heroStart.copy(alpha = 0.03f),
+        0.38f to Color.Transparent,
+        0.66f to Color.Transparent,
+        0.82f to palette.reflectionPrimary.copy(alpha = 0.03f),
+        0.92f to palette.reflectionSecondary.copy(alpha = 0.06f),
+        1.00f to palette.heroEnd.copy(alpha = 0.10f)
     )
 
     LiquidGlassBackdrop {
@@ -430,7 +451,7 @@ fun MainScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(edgeToEdgeBlendBrush)
+                .background(edgeToEdgeSeamlessBrush)
         )
         Column(
             modifier = Modifier
@@ -783,7 +804,7 @@ private fun HomeTab(
         modifier = Modifier
             .fillMaxSize()
             .softVerticalFade(
-                showTopFade = true,
+                showTopFade = homeListState.canScrollBackward,
                 showBottomFade = homeListState.canScrollForward,
                 topFade = UNIFORM_EDGE_FADE,
                 bottomFade = UNIFORM_EDGE_FADE
@@ -1282,12 +1303,6 @@ private fun CalendarTab(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .softVerticalFade(
-                showTopFade = true,
-                showBottomFade = false,
-                topFade = UNIFORM_EDGE_FADE,
-                bottomFade = 0.dp
-            )
             .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 0.dp)
     ) {
         Row(
@@ -2441,7 +2456,7 @@ private fun ImportTab(
         modifier = Modifier
             .fillMaxSize()
             .softVerticalFade(
-                showTopFade = true,
+                showTopFade = importListState.canScrollBackward,
                 showBottomFade = importListState.canScrollForward,
                 topFade = UNIFORM_EDGE_FADE,
                 bottomFade = UNIFORM_EDGE_FADE
@@ -2682,7 +2697,7 @@ private fun SettingsTab(
         modifier = Modifier
             .fillMaxSize()
             .softVerticalFade(
-                showTopFade = true,
+                showTopFade = settingsListState.canScrollBackward,
                 showBottomFade = settingsListState.canScrollForward,
                 topFade = UNIFORM_EDGE_FADE,
                 bottomFade = UNIFORM_EDGE_FADE
