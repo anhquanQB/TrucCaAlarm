@@ -3,7 +3,6 @@ package com.trucca.alarm
 import android.Manifest
 import android.content.ComponentName
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
@@ -153,20 +152,21 @@ class MainActivity : ComponentActivity() {
                     onTestAlarm = {
                         ShiftAlarmScheduler.warmUpWatchService(this)
                         ShiftAlarmScheduler.scheduleTestAlarm(this, 5)
-                        statusMessage = "Báo thức THỬ CHUÔNG sẽ kêu sau 5 giây và đồng bộ sang đồng hồ."
+                        statusMessage = "Thử chuông sẽ kêu sau 5 giây và đồng bộ sang đồng hồ."
                     },
                     onTestWatchNotification = {
                         ShiftAlarmScheduler.warmUpWatchService(this)
                         val kip = appSettings.effectiveKipForMonth(YearMonth.now())
                         val members = appSettings.effectiveKipMembersForMonth(YearMonth.now())[kip].orEmpty()
                         WatchNotifier.sendTestWatchNotification(this, kip, members)
-                        statusMessage = "Đã gửi thông báo THỬ CHUÔNG sang đồng hồ."
+                        statusMessage = "Đã gửi thông báo Thử chuông sang đồng hồ."
                     },
-                    onStartNapCountdown = { minutes ->
+                    onStartNapCountdown = { totalSeconds, durationLabel ->
+                        val safeSeconds = totalSeconds.coerceAtLeast(1L)
                         ShiftAlarmScheduler.warmUpWatchService(this)
-                        ShiftAlarmScheduler.startNapCountdown(this, minutes)
+                        ShiftAlarmScheduler.startNapCountdownSeconds(this, safeSeconds, durationLabel)
                         appSettings = repo.getSettings()
-                        statusMessage = "Đã bật đếm ngược $minutes phút."
+                        statusMessage = "Đã bật đếm ngược $durationLabel."
                     },
                     onCancelNapCountdown = {
                         ShiftAlarmScheduler.cancelNapCountdown(this)
