@@ -1,5 +1,6 @@
 package com.trucca.alarm.alarm
 
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -7,6 +8,8 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -39,13 +42,15 @@ class AlarmService : Service() {
         const val EXTRA_NAP_LABEL = "extra_nap_label"
 
         private const val CHANNEL_ID = "trucca_huawei_watch_msg_v4"
+        private const val FG_CHANNEL_ID = "trucca_alarm_fg_v2"
         private const val FG_ID = 7701
         private const val PULSE_ID = 8801
 
         private const val WINDOW_MS = 60L * 60L * 1000L
         private const val SNOOZE_MS = 60L * 1000L
-        private const val PULSE_INTERVAL_MS = 3_400L
-        private const val WATCH_WARMUP_DELAY_MS = 2_600L
+        private const val PULSE_INTERVAL_MS = 1_000L
+        private const val POPUP_REASSERT_DELAY_MS = 900L
+        private val VIB_PATTERN = longArrayOf(0, 750, 150, 750)
 
         private val COMPANION_WATCH_PACKAGES = listOf(
             "com.huawei.health",
@@ -55,32 +60,30 @@ class AlarmService : Service() {
             "com.samsung.android.app.watchmanager"
         )
 
-        fun warmUpWatchApp(context: Context) {
+        fun warmUpWatchApp(context: Context): Boolean {
             val pm = context.packageManager
             for (pkg in COMPANION_WATCH_PACKAGES) {
                 try {
                     pm.getPackageInfo(pkg, 0)
                     val launchIntent = pm.getLaunchIntentForPackage(pkg)?.apply {
-                        addFlags(
-                            Intent.FLAG_ACTIVITY_NEW_TASK or
-                                Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                                Intent.FLAG_ACTIVITY_CLEAR_TOP
-                        )
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
                     if (launchIntent != null) {
                         context.startActivity(launchIntent)
-                        break
+                        return true
                     }
                 } catch (_: PackageManager.NameNotFoundException) {
                 } catch (_: Exception) {
                 }
             }
+            return false
         }
     }
 
     private val handler = Handler(Looper.getMainLooper())
     private var vibrator: Vibrator? = null
-    private var wakeLock: PowerManager.WakeLock? = null
+    private var cpuWakeLock: PowerManager.WakeLock? = null
+    private var screenWakeLock: PowerManager.WakeLock? = null
 
     private var shiftTitle = "Báo thức"
     private var shiftDetail = "Đến giờ trực"
@@ -93,6 +96,12 @@ class AlarmService : Service() {
     private var countdownConfiguredLabel = ""
     private var countdownPaused = false
 
+    private val reassertPopupTask = Runnable {
+        if (sessionActive && vibActive) {
+            openPopup()
+        }
+    }
+
     private val pulseTask = object : Runnable {
         override fun run() {
             if (!sessionActive) return
@@ -103,8 +112,8 @@ class AlarmService : Service() {
             if (!vibActive) return
 
             seq++
-            if (seq == 1 || seq % 5 == 0) {
-                handler.post { wakeCompanionWatchApps() }
+            if (seq % 15 == 0) {
+                wakeWatchAndReassertPopup()
             }
             vibrateNow()
             pushWatchPulse(seq)
@@ -168,12 +177,12 @@ class AlarmService : Service() {
             @Suppress("DEPRECATION")
             getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
         }
-        createChannel()
+        createChannels()
         ensureForegroundImmediately("Đang khởi động")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        createChannel()
+        createChannels()
         val action = intent?.action
         when (action) {
             ACTION_START_1H -> {
@@ -233,7 +242,7 @@ class AlarmService : Service() {
             ACTION_WARMUP_WATCH -> {
                 ensureForegroundImmediately("Đồng bộ đồng hồ")
                 handler.postDelayed({
-                    wakeCompanionWatchApps()
+                    warmUpWatchApp(this)
                     if (!sessionActive && countdownRemainingMs <= 0L) {
                         stopForeground(STOP_FOREGROUND_REMOVE)
                         stopSelf()
@@ -261,7 +270,12 @@ class AlarmService : Service() {
 
     private fun ensureForegroundImmediately(statusText: String) {
         try {
-            startForeground(FG_ID, buildFgNotif(statusText))
+            val notif = buildFgNotif(statusText)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(FG_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+            } else {
+                startForeground(FG_ID, notif)
+            }
         } catch (_: Exception) {
         }
     }
@@ -284,9 +298,9 @@ class AlarmService : Service() {
                 napCountdownEndEpochMs = targetEpoch
             )
         )
-        acquireWakeLock()
+        acquireWakeLocks()
         updateFgNotif("Đếm ngược $label")
-        handler.postDelayed({ wakeCompanionWatchApps() }, 300L)
+        handler.postDelayed({ warmUpWatchApp(this) }, 300L)
         handler.postDelayed(napTickTask, 1_000L)
         handler.postDelayed(napFinishTask, delayMs)
     }
@@ -299,12 +313,12 @@ class AlarmService : Service() {
         vibActive = true
         seq = 1
 
-        acquireWakeLock()
+        acquireWakeLocks()
         updateFgNotif("Đang rung")
         handler.postDelayed(expireTask, WINDOW_MS)
         vibrateNow()
         openPopup()
-        wakeCompanionWatchApps()
+        wakeWatchAndReassertPopup()
         pushWatchPulse(seq)
         handler.postDelayed(pulseTask, PULSE_INTERVAL_MS)
     }
@@ -314,11 +328,11 @@ class AlarmService : Service() {
         handler.removeCallbacks(pulseTask)
         vibActive = true
         seq++
-        acquireWakeLock()
+        acquireWakeLocks()
         updateFgNotif("Đang rung")
         vibrateNow()
         openPopup()
-        wakeCompanionWatchApps()
+        wakeWatchAndReassertPopup()
         pushWatchPulse(seq)
         handler.postDelayed(pulseTask, PULSE_INTERVAL_MS)
     }
@@ -332,7 +346,7 @@ class AlarmService : Service() {
         vibActive = false
         vibrator?.cancel()
         cancelPulseNotif()
-        releaseWakeLock()
+        releaseWakeLocks()
         sendBroadcast(Intent(WakePopupActivity.ACTION_CLOSE_POPUP).setPackage(packageName))
 
         val rem = endTimeMs - System.currentTimeMillis()
@@ -354,14 +368,18 @@ class AlarmService : Service() {
         clearTimers()
         vibrator?.cancel()
         cancelPulseNotif()
-        releaseWakeLock()
+        releaseWakeLocks()
         sendBroadcast(Intent(WakePopupActivity.ACTION_CLOSE_POPUP).setPackage(packageName))
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
-    private fun wakeCompanionWatchApps() {
-        warmUpWatchApp(this)
+    private fun wakeWatchAndReassertPopup() {
+        val launched = warmUpWatchApp(this)
+        if (launched) {
+            handler.removeCallbacks(reassertPopupTask)
+            handler.postDelayed(reassertPopupTask, POPUP_REASSERT_DELAY_MS)
+        }
     }
 
     private fun buildPopupIntent(): Intent = Intent(this, WakePopupActivity::class.java).apply {
@@ -391,20 +409,18 @@ class AlarmService : Service() {
 
     private fun vibrateNow() {
         val v = vibrator ?: return
+        val effect = VibrationEffect.createWaveform(VIB_PATTERN, -1)
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ALARM)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                v.vibrate(
-                    VibrationEffect.createWaveform(
-                        longArrayOf(0, 800, 150, 800),
-                        intArrayOf(0, 255, 0, 255),
-                        -1
-                    )
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                v.vibrate(1600)
-            }
+            v.vibrate(effect, attrs)
         } catch (_: Exception) {
+            try {
+                v.vibrate(effect)
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -415,7 +431,7 @@ class AlarmService : Service() {
         val openPopupPi = createOpenPopupPendingIntent(7000 + (n % 100))
         val cancelPi = PendingIntent.getService(
             this,
-            9000 + n,
+            9000 + (n % 100),
             Intent(this, AlarmService::class.java).apply { action = ACTION_CANCEL_1H },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -424,14 +440,16 @@ class AlarmService : Service() {
             .setSmallIcon(R.drawable.ic_stat_alarm)
             .setLargeIcon(WatchNotifier.loadAppAvatarBitmap(this))
             .setContentTitle(shiftTitle)
-            .setContentText("$shiftDetail • #$n")
+            .setContentText(shiftDetail)
             .setContentIntent(openPopupPi)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setVibrate(VIB_PATTERN)
+            .setWhen(System.currentTimeMillis())
             .setAutoCancel(false)
             .setOnlyAlertOnce(false)
-            .addAction(0, "Hủy báo thức", cancelPi)
+            .addAction(0, "HỦY BÁO THỨC", cancelPi)
             .build()
 
         nm.notify(PULSE_ID, notif)
@@ -449,17 +467,20 @@ class AlarmService : Service() {
             Intent(this, AlarmService::class.java).apply { action = ACTION_CANCEL_1H },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        NotificationCompat.Builder(this, CHANNEL_ID)
+        NotificationCompat.Builder(this, FG_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_alarm)
             .setLargeIcon(WatchNotifier.loadAppAvatarBitmap(this))
             .setContentTitle(shiftTitle)
             .setContentText(text)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(openPopupPi)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setFullScreenIntent(openPopupPi, true)
             .setAutoCancel(false)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .addAction(0, "Hủy báo thức", cancelPi)
+            .addAction(0, "HỦY BÁO THỨC", cancelPi)
             .build()
     }
 
@@ -468,23 +489,39 @@ class AlarmService : Service() {
     }
 
     @Suppress("DEPRECATION")
-    private fun acquireWakeLock() {
-        if (wakeLock?.isHeld == true) return
+    private fun acquireWakeLocks() {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = pm.newWakeLock(
-            PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
-            "TrucCaAlarm::WakePopupLock"
-        ).apply {
-            acquire(2 * 60 * 1000L)
+        if (cpuWakeLock?.isHeld != true) {
+            cpuWakeLock = pm.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "TrucCaAlarm::AlarmCpuLock"
+            ).apply {
+                setReferenceCounted(false)
+                acquire(WINDOW_MS + 60_000L)
+            }
+        }
+        if (screenWakeLock?.isHeld != true) {
+            screenWakeLock = pm.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                "TrucCaAlarm::WakePopupLock"
+            ).apply {
+                setReferenceCounted(false)
+                acquire(15_000L)
+            }
         }
     }
 
-    private fun releaseWakeLock() {
+    private fun releaseWakeLocks() {
         try {
-            if (wakeLock?.isHeld == true) wakeLock?.release()
+            if (cpuWakeLock?.isHeld == true) cpuWakeLock?.release()
         } catch (_: Exception) {
         }
-        wakeLock = null
+        try {
+            if (screenWakeLock?.isHeld == true) screenWakeLock?.release()
+        } catch (_: Exception) {
+        }
+        cpuWakeLock = null
+        screenWakeLock = null
     }
 
     private fun clearTimers() {
@@ -493,16 +530,35 @@ class AlarmService : Service() {
         handler.removeCallbacks(expireTask)
         handler.removeCallbacks(napTickTask)
         handler.removeCallbacks(napFinishTask)
+        handler.removeCallbacks(reassertPopupTask)
     }
 
-    private fun createChannel() {
+    private fun createChannels() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val ch = NotificationChannel(CHANNEL_ID, "Rung đồng hồ", NotificationManager.IMPORTANCE_HIGH).apply {
+            val nm = getSystemService(NotificationManager::class.java)
+            val watchCh = NotificationChannel(
+                CHANNEL_ID,
+                "Báo thức • Đồng hồ",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Đẩy nhịp rung 1,0 giây sang đồng hồ thông minh"
                 enableVibration(true)
-                vibrationPattern = longArrayOf(0, 800, 200, 800)
+                vibrationPattern = VIB_PATTERN
                 setShowBadge(false)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
-            getSystemService(NotificationManager::class.java).createNotificationChannel(ch)
+            val fgCh = NotificationChannel(
+                FG_CHANNEL_ID,
+                "Báo thức đang chạy",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Hiện pop-up báo thức trên màn hình khóa"
+                enableVibration(false)
+                setSound(null, null)
+                setShowBadge(false)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            }
+            nm.createNotificationChannels(listOf(watchCh, fgCh))
         }
     }
 
@@ -514,7 +570,7 @@ class AlarmService : Service() {
         clearTimers()
         vibrator?.cancel()
         cancelPulseNotif()
-        releaseWakeLock()
+        releaseWakeLocks()
         super.onDestroy()
     }
 }
