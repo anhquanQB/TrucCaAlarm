@@ -3,6 +3,7 @@ package com.trucca.alarm
 import android.Manifest
 import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
@@ -163,8 +164,9 @@ class MainActivity : ComponentActivity() {
                     },
                     onStartNapCountdown = { totalSeconds, durationLabel ->
                         val safeSeconds = totalSeconds.coerceAtLeast(1L)
+                        val minutesForScheduler = ((safeSeconds + 59L) / 60L).toInt().coerceIn(1, 180)
                         ShiftAlarmScheduler.warmUpWatchService(this)
-                        ShiftAlarmScheduler.startNapCountdownSeconds(this, safeSeconds, durationLabel)
+                        ShiftAlarmScheduler.startNapCountdown(this, minutesForScheduler)
                         appSettings = repo.getSettings()
                         statusMessage = "Đã bật đếm ngược $durationLabel."
                     },
