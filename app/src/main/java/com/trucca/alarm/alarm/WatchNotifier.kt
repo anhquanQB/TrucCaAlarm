@@ -1,5 +1,6 @@
 package com.trucca.alarm.alarm
 
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -25,7 +26,7 @@ object WatchNotifier {
         return try {
             val drawable = ContextCompat.getDrawable(context, R.mipmap.ic_launcher)
                 ?: context.packageManager.getApplicationIcon(context.packageName)
-            val size = 128
+            val size = 192
             val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bitmap)
             drawable.setBounds(0, 0, size, size)
@@ -49,11 +50,12 @@ object WatchNotifier {
             "Thông báo đồng hồ Huawei Watch",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = "Kênh đồng bộ thông báo và rung nhịp sang Huawei Watch GT 6 Pro"
+            description = "Kênh đồng bộ thông báo và rung nhịp 1,0 giây sang Huawei Watch GT 6 Pro"
             setSound(soundUri, audioAttrs)
             enableVibration(true)
             enableLights(true)
             vibrationPattern = longArrayOf(0, 800, 200, 800)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         }
         nm.createNotificationChannel(channel)
     }
@@ -68,6 +70,7 @@ object WatchNotifier {
     ) {
         ensureChannel(context)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.cancel(notificationId)
 
         val openPopupPi = PendingIntent.getActivity(
             context,
@@ -103,17 +106,19 @@ object WatchNotifier {
             .setContentIntent(openPopupPi)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(if (isCallAlert) NotificationCompat.CATEGORY_CALL else NotificationCompat.CATEGORY_MESSAGE)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setWhen(System.currentTimeMillis())
             .setAutoCancel(false)
             .setOngoing(false)
             .setOnlyAlertOnce(false)
-            .addAction(0, "Hủy báo thức", cancelAlarmPi)
+            .addAction(0, "HỦY BÁO THỨC", cancelAlarmPi)
 
         nm.notify(notificationId, builder.build())
     }
 
     fun sendTestWatchNotification(context: Context, selectedKip: String, members: String) {
-        val notifId = (System.currentTimeMillis() % 100000).toInt() + 8000
+        val notifId = 8802
         val cancelPi = PendingIntent.getService(
             context,
             9901,
@@ -125,8 +130,8 @@ object WatchNotifier {
         )
         sendWatchAlert(
             context = context,
-            title = "Ca Sáng • Kíp $selectedKip",
-            body = if (members.isNotBlank()) "07:00 – 15:00 • $members" else "07:00 – 15:00 • Thử rung đồng hồ",
+            title = "Thử chuông • Kíp $selectedKip",
+            body = if (members.isNotBlank()) "THỬ CHUÔNG • $members" else "THỬ CHUÔNG • Kiểm tra rung điện thoại & đồng hồ",
             notificationId = notifId,
             stopPendingIntent = cancelPi,
             isCallAlert = false
