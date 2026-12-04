@@ -190,20 +190,33 @@ private data class AlarmNotificationPayload(
     val message: String
 )
 
+private fun formatCountdownDurationLabel(totalSeconds: Long): String {
+    val safeSec = totalSeconds.coerceAtLeast(1L)
+    val h = safeSec / 3600L
+    val m = (safeSec % 3600L) / 60L
+    val s = safeSec % 60L
+    return buildString {
+        if (h > 0L) append("$h giờ ")
+        if (m > 0L) append("$m phút ")
+        if (s > 0L || length == 0) append("$s giây")
+    }.trim()
+}
+
+private fun formatCountdownClockHms(totalSeconds: Long): String {
+    val safeSec = totalSeconds.coerceAtLeast(0L)
+    val h = safeSec / 3600L
+    val m = (safeSec % 3600L) / 60L
+    val s = safeSec % 60L
+    return "%02d:%02d:%02d".format(h, m, s)
+}
+
 private object AlarmDispatchCoordinator {
     fun buildCountdownFinishedPayload(totalSeconds: Long): AlarmNotificationPayload {
-        val safeSec = totalSeconds.coerceAtLeast(1L)
-        val h = safeSec / 3600L
-        val m = (safeSec % 3600L) / 60L
-        val s = safeSec % 60L
-        val durationFormatted = if (h > 0L) {
-            "%02d:%02d:%02d".format(h, m, s)
-        } else {
-            "%02d:%02d".format(m, s)
-        }
+        val durationLabel = formatCountdownDurationLabel(totalSeconds)
+        val clockLabel = formatCountdownClockHms(totalSeconds)
         return AlarmNotificationPayload(
             title = "Đếm ngược",
-            message = "HẾT GIỜ RỒI !!! ($durationFormatted)"
+            message = "HẾT GIỜ RỒI !!! ($durationLabel • $clockLabel)"
         )
     }
 
@@ -384,7 +397,7 @@ fun MainScreen(
     onPickImageOcr: (Int, Int) -> Unit,
     onTestAlarm: () -> Unit,
     onTestWatchNotification: () -> Unit,
-    onStartNapCountdown: (Int) -> Unit = {},
+    onStartNapCountdown: (Long, String) -> Unit = { _, _ -> },
     onCancelNapCountdown: () -> Unit = {},
     onOpenDevicePermissionGuide: () -> Unit = {}
 ) {
@@ -2570,7 +2583,7 @@ private fun SettingsTab(
     onSave: (AppSettings) -> Unit,
     onTestAlarm: () -> Unit,
     onTestWatchNotification: () -> Unit,
-    onStartNapCountdown: (Int) -> Unit,
+    onStartNapCountdown: (Long, String) -> Unit,
     onCancelNapCountdown: () -> Unit,
     onOpenDevicePermissionGuide: () -> Unit
 ) {
@@ -2791,11 +2804,7 @@ private fun SettingsTab(
                             Text("Báo thức", color = p.softWhite, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                             Spacer(modifier = Modifier.height(4.dp))
                             val cdTag = if (effectiveCountdownSec > 0L) {
-                                " • %02d:%02d:%02d".format(
-                                    effectiveCountdownSec / 3600L,
-                                    (effectiveCountdownSec % 3600L) / 60L,
-                                    effectiveCountdownSec % 60L
-                                )
+                                " • ${formatCountdownClockHms(effectiveCountdownSec)}"
                             } else ""
                             Text(
                                 text = "Sáng ${settings.morningAlarmBeforeMin}p • Chiều ${settings.afternoonAlarmBeforeMin}p • Khuya ${settings.nightAlarmBeforeMin}p$cdTag ▾",
@@ -3094,13 +3103,8 @@ private fun SettingsTab(
                             fontWeight = FontWeight.Bold
                         )
                         val liveSec = if (localCountdownRemainingSec > 0L) localCountdownRemainingSec else remainingNapSec
-                        val displayClock = "%02d:%02d:%02d".format(
-                            liveSec / 3600L,
-                            (liveSec % 3600L) / 60L,
-                            liveSec % 60L
-                        )
                         Text(
-                            text = displayClock,
+                            text = formatCountdownClockHms(liveSec),
                             color = if (localCountdownRunning) p.highlightYellow else p.accent,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.ExtraBold,
@@ -3159,8 +3163,7 @@ private fun SettingsTab(
                                     }
                                     localCountdownRemainingSec = targetSec
                                     localCountdownRunning = true
-                                    val minsForScheduler = ((targetSec + 59L) / 60L).toInt().coerceIn(1, 180)
-                                    onStartNapCountdown(minsForScheduler)
+                                    onStartNapCountdown(targetSec, formatCountdownDurationLabel(targetSec))
                                 }
                             },
                             modifier = Modifier.weight(1f)
