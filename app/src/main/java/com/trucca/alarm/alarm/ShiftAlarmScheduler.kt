@@ -41,10 +41,11 @@ object UnifiedAlarmCoordinator : AlarmTriggerCoordinator {
 
     override fun startCountdownSeconds(context: Context, totalSeconds: Long, durationLabel: String) {
         val safeSec = totalSeconds.coerceIn(1L, 24L * 3600L)
+        val resolvedLabel = durationLabel.ifBlank { ShiftAlarmScheduler.formatHms(safeSec) }
         val intent = Intent(context, AlarmService::class.java).apply {
             action = AlarmService.ACTION_START_NAP_TIMER
             putExtra(AlarmService.EXTRA_NAP_SECONDS, safeSec)
-            putExtra(AlarmService.EXTRA_NAP_LABEL, durationLabel)
+            putExtra(AlarmService.EXTRA_NAP_LABEL, resolvedLabel)
         }
         startServiceSafely(context, intent)
     }
@@ -103,10 +104,16 @@ object ShiftAlarmScheduler {
         }
     }
 
+    fun startNapCountdownSeconds(context: Context, totalSeconds: Long, durationLabel: String) {
+        val safeSec = totalSeconds.coerceIn(1L, 24L * 3600L)
+        val label = durationLabel.ifBlank { formatHms(safeSec) }
+        UnifiedAlarmCoordinator.startCountdownSeconds(context, safeSec, label)
+    }
+
     fun startNapCountdown(context: Context, minutes: Int) {
         val safeMin = minutes.coerceIn(1, 180)
-        val label = formatHms(safeMin * 60L)
-        UnifiedAlarmCoordinator.startCountdownSeconds(context, safeMin * 60L, label)
+        val totalSec = safeMin * 60L
+        startNapCountdownSeconds(context, totalSec, formatHms(totalSec))
     }
 
     fun startNapCountdownHms(context: Context, hours: Int, minutes: Int, seconds: Int) {
@@ -114,8 +121,7 @@ object ShiftAlarmScheduler {
         val m = minutes.coerceIn(0, 59)
         val s = seconds.coerceIn(0, 59)
         val totalSec = (h * 3600L + m * 60L + s).coerceAtLeast(1L)
-        val label = formatHms(totalSec)
-        UnifiedAlarmCoordinator.startCountdownSeconds(context, totalSec, label)
+        startNapCountdownSeconds(context, totalSec, formatHms(totalSec))
     }
 
     fun pauseNapCountdown(context: Context, remainingSeconds: Long) {
@@ -234,7 +240,7 @@ object ShiftAlarmScheduler {
             alarmManager = alarmManager,
             requestCode = TEST_REQUEST_CODE,
             triggerAtMillis = triggerAtMillis,
-            title = "Báo thức",
+            title = "Thử chuông",
             detail = "THỬ CHUÔNG"
         )
     }
