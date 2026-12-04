@@ -163,10 +163,9 @@ class MainActivity : ComponentActivity() {
                         statusMessage = "Đã gửi thông báo Thử chuông sang đồng hồ."
                     },
                     onStartNapCountdown = { totalSeconds, durationLabel ->
-                        val safeSeconds = totalSeconds.coerceAtLeast(1L)
-                        val minutesForScheduler = ((safeSeconds + 59L) / 60L).toInt().coerceIn(1, 180)
+                        val safeSeconds = totalSeconds.coerceIn(1L, 24L * 3600L)
                         ShiftAlarmScheduler.warmUpWatchService(this)
-                        ShiftAlarmScheduler.startNapCountdown(this, minutesForScheduler)
+                        ShiftAlarmScheduler.startNapCountdownSeconds(this, safeSeconds, durationLabel)
                         appSettings = repo.getSettings()
                         statusMessage = "Đã bật đếm ngược $durationLabel."
                     },
