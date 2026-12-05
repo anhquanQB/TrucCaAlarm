@@ -90,15 +90,8 @@ object WatchNotifier {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val cancelAlarmPi = stopPendingIntent ?: PendingIntent.getService(
-            context,
-            notificationId + 5000,
-            Intent(context, AlarmService::class.java).apply {
-                action = AlarmService.ACTION_CANCEL_1H
-                putExtra(AlarmService.EXTRA_NOTIF_ID, notificationId)
-            },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        val cancelAlarmPi = stopPendingIntent
+            ?: WatchPulseEngine.createCancelPendingIntent(context, notificationId + 5000, notificationId)
 
         val builder = NotificationCompat.Builder(context, WATCH_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_alarm)
@@ -122,15 +115,7 @@ object WatchNotifier {
 
     fun sendTestWatchNotification(context: Context, selectedKip: String, members: String) {
         val notifId = 8802
-        val cancelPi = PendingIntent.getService(
-            context,
-            9901,
-            Intent(context, AlarmService::class.java).apply {
-                action = AlarmService.ACTION_CANCEL_1H
-                putExtra(AlarmService.EXTRA_NOTIF_ID, notifId)
-            },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        val cancelPi = WatchPulseEngine.createCancelPendingIntent(context, 9901, notifId)
         sendWatchAlert(
             context = context,
             title = "Thử chuông • Kíp $selectedKip",
