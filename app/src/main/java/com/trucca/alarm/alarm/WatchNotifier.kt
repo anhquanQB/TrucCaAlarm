@@ -20,14 +20,21 @@ object WatchNotifier {
 
     fun loadAppAvatarBitmap(context: Context): Bitmap? {
         return try {
-            val drawable = ContextCompat.getDrawable(context, R.mipmap.ic_launcher)
-                ?: ContextCompat.getDrawable(context, R.drawable.ic_launcher_foreground)
-                ?: context.packageManager.getApplicationIcon(context.packageName)
             val size = 256
             val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bitmap)
-            drawable.setBounds(0, 0, size, size)
-            drawable.draw(canvas)
+
+            val bgDrawable = ContextCompat.getDrawable(context, R.drawable.ic_launcher_background)
+            val fgDrawable = ContextCompat.getDrawable(context, R.drawable.ic_launcher_foreground)
+                ?: ContextCompat.getDrawable(context, R.mipmap.ic_launcher)
+                ?: context.packageManager.getApplicationIcon(context.packageName)
+
+            bgDrawable?.let {
+                it.setBounds(0, 0, size, size)
+                it.draw(canvas)
+            }
+            fgDrawable.setBounds(0, 0, size, size)
+            fgDrawable.draw(canvas)
             bitmap
         } catch (_: Exception) {
             null
