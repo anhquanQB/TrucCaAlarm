@@ -104,7 +104,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
-import com.trucca.alarm.alarm.UnifiedAlarmCoordinator
+import com.trucca.alarm.alarm.WatchPulseEngine
 import com.trucca.alarm.data.ScheduleRepository
 import com.trucca.alarm.model.ActiveShiftInfo
 import com.trucca.alarm.model.AppSettings
@@ -363,26 +363,13 @@ private fun formatCountdownClockHms(totalSeconds: Long): String {
     return "%02d:%02d:%02d".format(h, m, s)
 }
 
-private object AlarmDispatchCoordinator {
-    fun buildCountdownFinishedPayload(totalSeconds: Long): AlarmNotificationPayload {
-        val durationLabel = formatCountdownDurationLabel(totalSeconds)
-        val clockLabel = formatCountdownClockHms(totalSeconds)
-        return AlarmNotificationPayload(
-            title = "Đếm ngược",
-            message = "HẾT GIỜ RỒI !!! ($durationLabel • $clockLabel)"
-        )
-    }
-
-    fun triggerCountdownFinished(context: Context, totalSeconds: Long): AlarmNotificationPayload {
-        val payload = buildCountdownFinishedPayload(totalSeconds)
-        UnifiedAlarmCoordinator.triggerNow(context, payload.title, payload.message)
-        return payload
-    }
-
-    fun triggerTestUnified(onTestWatchNotification: () -> Unit, onTestAlarm: () -> Unit) {
-        onTestWatchNotification()
-        onTestAlarm()
-    }
+private fun buildCountdownFinishedPayload(totalSeconds: Long): AlarmNotificationPayload {
+    val durationLabel = formatCountdownDurationLabel(totalSeconds)
+    val clockLabel = formatCountdownClockHms(totalSeconds)
+    return AlarmNotificationPayload(
+        title = "Đếm ngược",
+        message = "HẾT GIỜ RỒI !!! ($durationLabel • $clockLabel)"
+    )
 }
 
 private enum class CountdownControlAction {
@@ -3012,14 +2999,14 @@ private fun SettingsTab(
                 val remMs = (localCountdownTargetEpochMs - System.currentTimeMillis()).coerceAtLeast(0L)
                 val remSec = (remMs + 999L) / 1000L
                 localCountdownRemainingSec = remSec
-                if (remMs <= 0L) {
+                if (remMs <= WatchPulseEngine.PRE_TRIGGER_LEAD_MS) {
                     localCountdownRunning = false
                     localCountdownTargetEpochMs = 0L
                     localCountdownPausedRemainingSec = 0L
-                    countdownAlertPayload = AlarmDispatchCoordinator.triggerCountdownFinished(
-                        context = context,
-                        totalSeconds = localCountdownConfiguredTotalSec
-                    )
+                    localCountdownRemainingSec = 0L
+                    val payload = buildCountdownFinishedPayload(localCountdownConfiguredTotalSec)
+                    WatchPulseEngine.triggerFreshAlarm(context, payload.title, payload.message)
+                    countdownAlertPayload = payload
                     break
                 }
                 delay(500L)
@@ -3740,10 +3727,8 @@ private fun SettingsTab(
                     onSecondary = {
                         onSave(buildUpdatedSettings())
                         showAlarmPopup = false
-                        AlarmDispatchCoordinator.triggerTestUnified(
-                            onTestWatchNotification = onTestWatchNotification,
-                            onTestAlarm = onTestAlarm
-                        )
+                        onTestWatchNotification()
+                        onTestAlarm()
                     },
                     dismissLabel = "Đóng",
                     onDismiss = { showAlarmPopup = false }
