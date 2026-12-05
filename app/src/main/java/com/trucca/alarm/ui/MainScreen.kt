@@ -65,6 +65,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -168,23 +169,8 @@ private fun Modifier.softAuraGlow(
         val safePulse = pulseAlpha.coerceIn(0f, 1f)
         if (safePulse <= 0.001f) return@drawBehind
         val rPx = cornerRadius.toPx()
-        val innerHaloBrush = Brush.radialGradient(
-            colors = listOf(
-                glowColor.copy(alpha = (safePulse * 0.48f).coerceIn(0f, 1f)),
-                glowColor.copy(alpha = (safePulse * 0.24f).coerceIn(0f, 1f)),
-                Color.Transparent
-            ),
-            center = Offset(size.width / 2f, size.height / 2f),
-            radius = maxOf(size.width, size.height) * 0.62f
-        )
         drawRoundRect(
-            brush = innerHaloBrush,
-            topLeft = Offset.Zero,
-            size = size,
-            cornerRadius = CornerRadius(rPx, rPx)
-        )
-        drawRoundRect(
-            color = glowColor.copy(alpha = (safePulse * 0.20f).coerceIn(0f, 1f)),
+            color = glowColor.copy(alpha = (safePulse * 0.28f).coerceIn(0f, 1f)),
             topLeft = Offset.Zero,
             size = size,
             cornerRadius = CornerRadius(rPx, rPx)
@@ -2855,9 +2841,11 @@ private fun SettingsTab(
         mutableStateOf(((settings.napCountdownMinutes.coerceIn(1, 180) * 60L) % 60L).toString())
     }
 
-    var localCountdownRemainingSec by remember { mutableStateOf(0L) }
+    var localCountdownTargetEpochMs by remember { mutableLongStateOf(0L) }
+    var localCountdownPausedRemainingSec by remember { mutableLongStateOf(0L) }
+    var localCountdownRemainingSec by remember { mutableLongStateOf(0L) }
     var localCountdownRunning by remember { mutableStateOf(false) }
-    var localCountdownConfiguredTotalSec by remember { mutableStateOf(initialNapSec) }
+    var localCountdownConfiguredTotalSec by remember { mutableLongStateOf(initialNapSec) }
     var countdownAlertPayload by remember { mutableStateOf<AlarmNotificationPayload?>(null) }
 
     var membersMap by remember(monthMembers) { mutableStateOf(monthMembers) }
@@ -2873,38 +2861,42 @@ private fun SettingsTab(
         mutableStateOf(sortCustomAlarmsChronologically(settings.customAlarms))
     }
     var editingFreeAlarm by remember { mutableStateOf<CustomAlarmItem?>(null) }
+    var isCreatingNewFreeAlarm by remember { mutableStateOf(false) }
 
     var remainingNapSec by remember(settings.napCountdownEndEpochMs) {
         val remMs = (settings.napCountdownEndEpochMs - System.currentTimeMillis()).coerceAtLeast(0L)
-        mutableStateOf(remMs / 1000L)
+        mutableLongStateOf((remMs + 999L) / 1000L)
     }
     LaunchedEffect(settings.napCountdownEndEpochMs) {
         while (settings.napCountdownEndEpochMs > 0L) {
-            val remSec = ((settings.napCountdownEndEpochMs - System.currentTimeMillis()).coerceAtLeast(0L)) / 1000L
+            val remMs = (settings.napCountdownEndEpochMs - System.currentTimeMillis()).coerceAtLeast(0L)
+            val remSec = (remMs + 999L) / 1000L
             remainingNapSec = remSec
-            if (remSec <= 0L) break
-            delay(1000L)
+            if (remMs <= 0L) break
+            delay(500L)
         }
         if (settings.napCountdownEndEpochMs <= 0L) remainingNapSec = 0L
     }
 
-    LaunchedEffect(localCountdownRunning, localCountdownRemainingSec) {
-        if (localCountdownRunning) {
-            if (localCountdownRemainingSec > 0L) {
-                delay(1000L)
-                val next = (localCountdownRemainingSec - 1L).coerceAtLeast(0L)
-                localCountdownRemainingSec = next
-                if (next == 0L) {
+    LaunchedEffect(localCountdownRunning, localCountdownTargetEpochMs) {
+        if (localCountdownRunning && localCountdownTargetEpochMs > 0L) {
+            while (localCountdownRunning) {
+                val remMs = (localCountdownTargetEpochMs - System.currentTimeMillis()).coerceAtLeast(0L)
+                val remSec = (remMs + 999L) / 1000L
+                localCountdownRemainingSec = remSec
+                if (remMs <= 0L) {
                     localCountdownRunning = false
+                    localCountdownTargetEpochMs = 0L
+                    localCountdownPausedRemainingSec = 0L
                     val payload = AlarmDispatchCoordinator.buildCountdownFinishedPayload(localCountdownConfiguredTotalSec)
                     countdownAlertPayload = payload
                     AlarmDispatchCoordinator.triggerTestUnified(
                         onTestWatchNotification = onTestWatchNotification,
                         onTestAlarm = onTestAlarm
                     )
+                    break
                 }
-            } else {
-                localCountdownRunning = false
+                delay(500L)
             }
         }
     }
@@ -2944,7 +2936,15 @@ private fun SettingsTab(
         )
     }
 
-    val effectiveCountdownSec = if (localCountdownRemainingSec > 0L) localCountdownRemainingSec else remainingNapSec
+    val effectiveCountdownSec = if (localCountdownRunning && localCountdownTargetEpochMs > 0L) {
+        (((localCountdownTargetEpochMs - System.currentTimeMillis()).coerceAtLeast(0L)) + 999L) / 1000L
+    } else if (localCountdownPausedRemainingSec > 0L) {
+        localCountdownPausedRemainingSec
+    } else if (localCountdownRemainingSec > 0L) {
+        localCountdownRemainingSec
+    } else {
+        remainingNapSec
+    }
 
     val settingsListState = rememberLazyListState()
     LazyColumn(
@@ -3344,9 +3344,8 @@ private fun SettingsTab(
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold
                         )
-                        val liveSec = if (localCountdownRemainingSec > 0L) localCountdownRemainingSec else remainingNapSec
                         Text(
-                            text = formatCountdownClockHms(liveSec),
+                            text = formatCountdownClockHms(effectiveCountdownSec),
                             color = if (localCountdownRunning) p.highlightYellow else p.accent,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.ExtraBold,
@@ -3394,16 +3393,28 @@ private fun SettingsTab(
                             active = localCountdownRunning,
                             onClick = {
                                 if (localCountdownRunning) {
-                                    localCountdownRunning = false
-                                } else {
-                                    val targetSec = if (localCountdownRemainingSec > 0L) {
-                                        localCountdownRemainingSec
+                                    val remSec = if (localCountdownTargetEpochMs > 0L) {
+                                        (((localCountdownTargetEpochMs - System.currentTimeMillis()).coerceAtLeast(0L)) + 999L) / 1000L
                                     } else {
-                                        val configured = computeConfiguredCountdownSeconds()
-                                        localCountdownConfiguredTotalSec = configured
-                                        configured
+                                        localCountdownRemainingSec
                                     }
+                                    localCountdownRunning = false
+                                    localCountdownTargetEpochMs = 0L
+                                    localCountdownPausedRemainingSec = remSec
+                                    localCountdownRemainingSec = remSec
+                                } else {
+                                    val targetSec = when {
+                                        localCountdownPausedRemainingSec > 0L -> localCountdownPausedRemainingSec
+                                        localCountdownRemainingSec > 0L -> localCountdownRemainingSec
+                                        else -> {
+                                            val configured = computeConfiguredCountdownSeconds()
+                                            localCountdownConfiguredTotalSec = configured
+                                            configured
+                                        }
+                                    }
+                                    localCountdownPausedRemainingSec = 0L
                                     localCountdownRemainingSec = targetSec
+                                    localCountdownTargetEpochMs = System.currentTimeMillis() + targetSec * 1000L
                                     localCountdownRunning = true
                                     onStartNapCountdown(targetSec, formatCountdownDurationLabel(targetSec))
                                 }
@@ -3416,6 +3427,8 @@ private fun SettingsTab(
                             active = false,
                             onClick = {
                                 localCountdownRunning = false
+                                localCountdownTargetEpochMs = 0L
+                                localCountdownPausedRemainingSec = 0L
                                 localCountdownRemainingSec = 0L
                                 onCancelNapCountdown()
                             },
@@ -3427,6 +3440,8 @@ private fun SettingsTab(
                             active = false,
                             onClick = {
                                 localCountdownRunning = false
+                                localCountdownTargetEpochMs = 0L
+                                localCountdownPausedRemainingSec = 0L
                                 localCountdownRemainingSec = 0L
                                 onCancelNapCountdown()
                                 cdHoursInput = "00"
@@ -3465,7 +3480,7 @@ private fun SettingsTab(
                                 .background(p.accent.copy(alpha = 0.24f))
                                 .border(1.dp, p.accent.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
                                 .clickable {
-                                    val newItem = CustomAlarmItem(
+                                    val draftItem = CustomAlarmItem(
                                         id = UUID.randomUUID().toString(),
                                         hour = 6,
                                         minute = 0,
@@ -3474,8 +3489,8 @@ private fun SettingsTab(
                                         repeatDaily = false,
                                         enabled = true
                                     )
-                                    customAlarms = sortCustomAlarmsChronologically(customAlarms + newItem)
-                                    editingFreeAlarm = newItem
+                                    isCreatingNewFreeAlarm = true
+                                    editingFreeAlarm = draftItem
                                 }
                                 .padding(horizontal = 10.dp, vertical = 5.dp)
                         ) {
@@ -3504,7 +3519,10 @@ private fun SettingsTab(
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clickable { editingFreeAlarm = item },
+                                    .clickable {
+                                        isCreatingNewFreeAlarm = false
+                                        editingFreeAlarm = item
+                                    },
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 Text(
@@ -3582,6 +3600,7 @@ private fun SettingsTab(
         val initialDate = target.targetDate?.let {
             try { LocalDate.parse(it) } catch (_: Exception) { LocalDate.now() }
         } ?: LocalDate.now()
+        val creatingDraft = isCreatingNewFreeAlarm
 
         var dayInput by remember(target.id) { mutableStateOf(initialDate.dayOfMonth.toString().padStart(2, '0')) }
         var monthInput by remember(target.id) { mutableStateOf(initialDate.monthValue.toString().padStart(2, '0')) }
@@ -3590,7 +3609,12 @@ private fun SettingsTab(
         var mText by remember(target.id) { mutableStateOf(target.minute.toString().padStart(2, '0')) }
         var labelText by remember(target.id) { mutableStateOf(target.label) }
 
-        BouncyGlassDialog(onDismissRequest = { editingFreeAlarm = null }) {
+        val cancelFreeAlarmEdit = {
+            editingFreeAlarm = null
+            isCreatingNewFreeAlarm = false
+        }
+
+        BouncyGlassDialog(onDismissRequest = cancelFreeAlarmEdit) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Báo thức tự do", color = p.softWhite, fontSize = 18.sp, fontWeight = FontWeight.Bold)
 
@@ -3669,13 +3693,18 @@ private fun SettingsTab(
                             targetDate = finalDate.toString(),
                             label = labelText.trim()
                         )
-                        customAlarms = sortCustomAlarmsChronologically(
-                            customAlarms.map { if (it.id == target.id) updatedItem else it }
-                        )
+                        customAlarms = if (creatingDraft) {
+                            sortCustomAlarmsChronologically(customAlarms + updatedItem)
+                        } else {
+                            sortCustomAlarmsChronologically(
+                                customAlarms.map { if (it.id == target.id) updatedItem else it }
+                            )
+                        }
                         editingFreeAlarm = null
+                        isCreatingNewFreeAlarm = false
                     },
                     dismissLabel = "Hủy",
-                    onDismiss = { editingFreeAlarm = null }
+                    onDismiss = cancelFreeAlarmEdit
                 )
             }
         }
