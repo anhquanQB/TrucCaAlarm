@@ -161,35 +161,33 @@ private fun Modifier.softAuraGlow(
     enabled: Boolean,
     glowColor: Color,
     pulseAlpha: Float,
-    cornerRadius: Dp,
-    spread: Dp = 9.dp
+    cornerRadius: Dp
 ): Modifier {
     if (!enabled) return this
     return this.drawBehind {
         val safePulse = pulseAlpha.coerceIn(0f, 1f)
         if (safePulse <= 0.001f) return@drawBehind
-        val spreadPx = spread.toPx()
-        val rPx = cornerRadius.toPx() + spreadPx * 0.65f
-        val haloBrush = Brush.radialGradient(
+        val rPx = cornerRadius.toPx()
+        val innerHaloBrush = Brush.radialGradient(
             colors = listOf(
-                glowColor.copy(alpha = (safePulse * 0.72f).coerceIn(0f, 1f)),
-                glowColor.copy(alpha = (safePulse * 0.36f).coerceIn(0f, 1f)),
+                glowColor.copy(alpha = (safePulse * 0.48f).coerceIn(0f, 1f)),
+                glowColor.copy(alpha = (safePulse * 0.24f).coerceIn(0f, 1f)),
                 Color.Transparent
             ),
             center = Offset(size.width / 2f, size.height / 2f),
-            radius = maxOf(size.width, size.height) * 0.72f + spreadPx
+            radius = maxOf(size.width, size.height) * 0.62f
         )
         drawRoundRect(
-            brush = haloBrush,
-            topLeft = Offset(-spreadPx, -spreadPx),
-            size = Size(size.width + spreadPx * 2f, size.height + spreadPx * 2f),
+            brush = innerHaloBrush,
+            topLeft = Offset.Zero,
+            size = size,
             cornerRadius = CornerRadius(rPx, rPx)
         )
         drawRoundRect(
-            color = glowColor.copy(alpha = (safePulse * 0.24f).coerceIn(0f, 1f)),
+            color = glowColor.copy(alpha = (safePulse * 0.20f).coerceIn(0f, 1f)),
             topLeft = Offset.Zero,
             size = size,
-            cornerRadius = CornerRadius(cornerRadius.toPx(), cornerRadius.toPx())
+            cornerRadius = CornerRadius(rPx, rPx)
         )
     }
 }
@@ -1087,16 +1085,15 @@ private fun ActiveShiftHeroCard(
     Box(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(shape)
+            .background(baseGradient)
+            .background(glassSheen)
             .softAuraGlow(
                 enabled = activeShift != null,
                 glowColor = liveGlowColor,
                 pulseAlpha = glowPulse,
-                cornerRadius = 28.dp,
-                spread = 10.dp
+                cornerRadius = 28.dp
             )
-            .clip(shape)
-            .background(baseGradient)
-            .background(glassSheen)
             .border(1.2.dp, rimBorder, shape)
             .padding(20.dp)
     ) {
@@ -1779,15 +1776,14 @@ private fun ShiftCellBadge(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .clip(cellShape)
+                .background(bgColor)
                 .softAuraGlow(
                     enabled = isLiveActive,
                     glowColor = liveGlowColor,
                     pulseAlpha = glowPulse,
-                    cornerRadius = 9.dp,
-                    spread = 8.dp
+                    cornerRadius = 9.dp
                 )
-                .clip(cellShape)
-                .background(bgColor)
                 .then(
                     when {
                         isConflict -> Modifier.border(1.4.dp, Color(0xFFEF4444), cellShape)
