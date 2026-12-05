@@ -11,7 +11,7 @@ import com.trucca.alarm.data.ScheduleRepository
 /**
  * Module báo thức dùng chung (WatchPulseEngine):
  * - Chứa cơ chế đánh thức ứng dụng đồng hồ (com.huawei.health...), reset thông báo sạch
- *   và điều phối nhịp báo thức thống nhất cho mọi loại báo thức (Thử chuông, Tự do, Đếm ngược, Trực ca).
+ *   và điều phối hai nhánh sau báo thức dùng chung: nhánh điện thoại và nhánh đồng hồ (nhịp 2,2 giây).
  * - Hỗ trợ mốc đệm 2 giây trước giờ nổ / trước khi hết 60 giây tạm ngưng (tạm ngưng 58 giây + 2 giây xử lý).
  */
 object WatchPulseEngine {
@@ -20,6 +20,7 @@ object WatchPulseEngine {
     const val SNOOZE_PAUSE_MS = 58_000L
     const val SNOOZE_LEAD_TO_60S_MS = 2_000L
     const val WATCH_PREWAKE_LEAD_MS = 4_000L
+    const val WATCH_PULSE_INTERVAL_MS = 2_200L
 
     private val WATCH_COMPANION_PACKAGES = listOf(
         "com.huawei.health",
