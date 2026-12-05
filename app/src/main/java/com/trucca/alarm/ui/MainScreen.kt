@@ -4108,10 +4108,3 @@ private fun Modifier.softVerticalFade(
             )
         }
     }
-```[cite: 9]
-
-### Các bước áp dụng và kiểm tra
-
-1. Xóa sạch nội dung cũ của **`MainScreen.kt`** trên GitHub Web, dán đè bản hoàn chỉnh này và bấm **Commit changes**[cite: 9].
-2. Đợi **Actions** build xong màu xanh, tải APK về cài đè lên điện thoại.
-3. Mở **Lịch tháng** và quan sát ô ca đang trực: chữ kíp sẽ nhấp nháy nhịp nhàng cùng ánh sáng hào quang (tắt thì hòa về chữ thường trên nền kính mờ, sáng thì lên sắc đỏ thẫm hài hòa)[cite: 9, 14].
