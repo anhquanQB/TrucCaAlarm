@@ -126,7 +126,7 @@ import java.time.format.DateTimeFormatter
 import java.util.UUID
 
 private val UNIFORM_EDGE_FADE = 16.dp
-private const val LIVE_GLOW_DURATION_MS = 1900
+private const val LIVE_GLOW_DURATION_MS = 1650
 
 private val VI_UPPER_CHARS = setOf(
     'A', 'Ă', 'Â', 'B', 'C', 'D', 'Đ', 'E', 'Ê', 'G', 'H', 'I', 'K', 'L', 'M', 'N', 'O', 'Ô', 'Ơ', 'P', 'Q', 'R', 'S', 'T', 'U', 'Ư', 'V', 'X', 'Y',
@@ -142,8 +142,8 @@ private val VI_UPPER_CHARS = setOf(
 private fun rememberLiveShiftGlowAlpha(): Float {
     val transition = rememberInfiniteTransition(label = "live_shift_glow")
     val pulse by transition.animateFloat(
-        initialValue = 0.22f,
-        targetValue = 0.72f,
+        initialValue = 0.42f,
+        targetValue = 1.00f,
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis = LIVE_GLOW_DURATION_MS, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
@@ -162,20 +162,20 @@ private fun Modifier.softAuraGlow(
     glowColor: Color,
     pulseAlpha: Float,
     cornerRadius: Dp,
-    spread: Dp = 6.dp
+    spread: Dp = 9.dp
 ): Modifier {
     if (!enabled) return this
     return this.drawBehind {
         val spreadPx = spread.toPx()
-        val rPx = cornerRadius.toPx() + spreadPx * 0.6f
+        val rPx = cornerRadius.toPx() + spreadPx * 0.65f
         val haloBrush = Brush.radialGradient(
             colors = listOf(
-                glowColor.copy(alpha = (pulseAlpha * 0.42f).coerceIn(0f, 1f)),
-                glowColor.copy(alpha = (pulseAlpha * 0.16f).coerceIn(0f, 1f)),
+                glowColor.copy(alpha = (pulseAlpha * 0.72f).coerceIn(0f, 1f)),
+                glowColor.copy(alpha = (pulseAlpha * 0.36f).coerceIn(0f, 1f)),
                 Color.Transparent
             ),
             center = Offset(size.width / 2f, size.height / 2f),
-            radius = maxOf(size.width, size.height) * 0.65f + spreadPx
+            radius = maxOf(size.width, size.height) * 0.72f + spreadPx
         )
         drawRoundRect(
             brush = haloBrush,
@@ -184,11 +184,17 @@ private fun Modifier.softAuraGlow(
             cornerRadius = CornerRadius(rPx, rPx)
         )
         drawRoundRect(
+            color = glowColor.copy(alpha = (pulseAlpha * 0.24f).coerceIn(0f, 1f)),
+            topLeft = Offset.Zero,
+            size = size,
+            cornerRadius = CornerRadius(cornerRadius.toPx(), cornerRadius.toPx())
+        )
+        drawRoundRect(
             color = glowColor.copy(alpha = pulseAlpha.coerceIn(0f, 1f)),
-            topLeft = Offset(-1.dp.toPx(), -1.dp.toPx()),
-            size = Size(size.width + 2.dp.toPx(), size.height + 2.dp.toPx()),
+            topLeft = Offset(-1.5.dp.toPx(), -1.5.dp.toPx()),
+            size = Size(size.width + 3.dp.toPx(), size.height + 3.dp.toPx()),
             cornerRadius = CornerRadius(cornerRadius.toPx(), cornerRadius.toPx()),
-            style = Stroke(width = 1.6.dp.toPx())
+            style = Stroke(width = 2.2.dp.toPx())
         )
     }
 }
@@ -641,9 +647,20 @@ fun MainScreen(
         infoDialogData?.let { (infoTitle, infoBody) ->
             BouncyGlassDialog(onDismissRequest = { infoDialogData = null }) {
                 val p = LocalGlassPalette.current
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                val infoScroll = rememberScrollState()
+                Column(
+                    modifier = Modifier
+                        .softVerticalFade(
+                            showTopFade = infoScroll.value > 0,
+                            showBottomFade = infoScroll.value < infoScroll.maxValue,
+                            topFade = UNIFORM_EDGE_FADE,
+                            bottomFade = UNIFORM_EDGE_FADE
+                        )
+                        .verticalScroll(infoScroll),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                     Text(infoTitle, color = p.softWhite, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                    Text(infoBody, color = p.mutedText, fontSize = 14.sp, lineHeight = 20.sp)
+                    Text(infoBody, color = p.mutedText, fontSize = 14.sp, lineHeight = 21.sp)
                     DialogActionBar(
                         primaryLabel = "Đã hiểu",
                         onPrimary = { infoDialogData = null },
@@ -1080,7 +1097,7 @@ private fun ActiveShiftHeroCard(
                 glowColor = liveGlowColor,
                 pulseAlpha = glowPulse,
                 cornerRadius = 28.dp,
-                spread = 7.dp
+                spread = 10.dp
             )
             .clip(shape)
             .background(baseGradient)
@@ -1106,7 +1123,7 @@ private fun ActiveShiftHeroCard(
                     ) {
                         Text(
                             text = "ĐANG TRỰC",
-                            color = liveGlowColor.copy(alpha = (0.65f + glowPulse * 0.35f).coerceIn(0f, 1f)),
+                            color = liveGlowColor.copy(alpha = (0.72f + glowPulse * 0.28f).coerceIn(0f, 1f)),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 1.4.sp
@@ -1545,7 +1562,7 @@ private fun CalendarTab(
                 }
                 InfoHintButton(
                     title = "Lịch tháng",
-                    message = "Chạm vào Tháng / Năm để nhảy nhanh tới tháng năm bất kỳ. Chạm từng ngày để sửa ca và xem nhân sự; bấm Đổi ca để đổi ca hoặc quản lý tháng.",
+                    message = "- Chạm vào Tháng / Năm để chọn nhanh tháng và năm bất kỳ.\n- Chạm từng ngày để sửa ca và xem nhân sự; bấm Đổi ca để đổi ca hoặc quản lý tháng.\n- Chữ N đứng sau ngày/tháng Âm lịch nghĩa là tháng Nhuận (ví dụ 8/5 N là mùng 8 tháng 5 nhuận).",
                     onShowInfo = onShowInfo
                 )
             }
@@ -1772,7 +1789,7 @@ private fun ShiftCellBadge(
                     glowColor = liveGlowColor,
                     pulseAlpha = glowPulse,
                     cornerRadius = 9.dp,
-                    spread = 5.dp
+                    spread = 8.dp
                 )
                 .clip(RoundedCornerShape(9.dp))
                 .background(bgColor)
@@ -2001,7 +2018,7 @@ private fun EditDayDialog(
                 Spacer(modifier = Modifier.width(8.dp))
                 InfoHintButton(
                     title = "Sửa ca",
-                    message = "Chỉnh trực tiếp danh sách nhân sự từng ca (mỗi người một dòng sau dấu phẩy) và bấm Nhân Sự Khác trong góc ô để xem chức danh khác.",
+                    message = "- Chỉnh trực tiếp nhân sự từng ca (mỗi người một dòng sau dấu phẩy).\n- Bấm Nhân Sự Khác trong góc ô để xem các chức danh khác.",
                     onShowInfo = onShowInfo
                 )
             }
@@ -2717,7 +2734,7 @@ private fun ImportTab(
                 Text("Nhập lịch", color = p.softWhite, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 InfoHintButton(
                     title = "Nhập lịch",
-                    message = "Đọc file PDF, Word, Excel, CSV và ảnh chụp màn hình (OCR), tự bóc tách lịch trực, nhân sự Kíp và các chức danh khác.",
+                    message = "- Đọc file PDF, Word, Excel, CSV và ảnh chụp màn hình (OCR).\n- Tự tách lịch trực, nhân sự Kíp và các chức danh khác.",
                     onShowInfo = onShowInfo
                 )
             }
@@ -2763,7 +2780,7 @@ private fun ImportTab(
                         Text("Tài liệu", color = p.softWhite, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                         InfoHintButton(
                             title = "Tài liệu",
-                            message = "Hỗ trợ PDF, Word (.docx), Excel (.xlsx), CSV. Tự động tách bảng phân ca, nhân sự Kíp và các chức danh khác.",
+                            message = "- Hỗ trợ PDF, Word (.docx), Excel (.xlsx), CSV.\n- Tự động tách bảng phân ca, nhân sự Kíp và các chức danh khác.",
                             onShowInfo = onShowInfo
                         )
                     }
@@ -2789,7 +2806,7 @@ private fun ImportTab(
                         Text("Hình ảnh", color = p.softWhite, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                         InfoHintButton(
                             title = "Hình ảnh",
-                            message = "Nhận diện chữ từ ảnh hoặc ảnh chụp màn hình bảng phân ca (kể cả ảnh chụp cắt một phần bảng).",
+                            message = "- Nhận diện chữ từ ảnh hoặc ảnh chụp màn hình bảng phân ca.\n- Hỗ trợ cả ảnh chụp cắt một phần bảng.",
                             onShowInfo = onShowInfo
                         )
                     }
@@ -2963,7 +2980,7 @@ private fun SettingsTab(
                 )
                 InfoHintButton(
                     title = "Cài đặt",
-                    message = "Chạm từng thẻ để mở cài đặt. Thiết bị: ${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} (Android ${Build.VERSION.RELEASE}).",
+                    message = "- Chạm từng thẻ để mở cài đặt.\n- Thiết bị: ${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} (Android ${Build.VERSION.RELEASE}).",
                     onShowInfo = onShowInfo
                 )
             }
@@ -3004,7 +3021,7 @@ private fun SettingsTab(
                     }
                     InfoHintButton(
                         title = "Màu ánh phản chiếu",
-                        message = "Chọn tông ánh sáng phản chiếu cho giao diện kính trong suốt hoặc bật tự động đổi màu mỗi 1 phút.",
+                        message = "- Chọn tông ánh sáng phản chiếu cho giao diện kính trong suốt.\n- Có thể bật tự động đổi màu mỗi 1 phút.",
                         onShowInfo = onShowInfo
                     )
                 }
@@ -3047,7 +3064,7 @@ private fun SettingsTab(
                     }
                     InfoHintButton(
                         title = "Báo thức",
-                        message = "Cài đặt số phút báo trước từng ca, đếm ngược, báo thức tự do theo ngày/giờ và đồng bộ rung đồng hồ.",
+                        message = "- Cài đặt số phút báo trước từng ca và đếm ngược.\n- Hỗ trợ báo thức tự do theo ngày/giờ và đồng bộ rung đồng hồ.",
                         onShowInfo = onShowInfo
                     )
                 }
@@ -3087,7 +3104,7 @@ private fun SettingsTab(
                     Spacer(modifier = Modifier.width(8.dp))
                     InfoHintButton(
                         title = "Nhân sự trực ca",
-                        message = "Cập nhật tự động theo file lịch từng tháng. Chạm để xem hoặc sửa nhân sự và chức danh khác.",
+                        message = "- Cập nhật tự động theo file lịch từng tháng.\n- Chạm để xem hoặc sửa nhân sự và chức danh khác.",
                         onShowInfo = onShowInfo
                     )
                 }
@@ -3262,7 +3279,7 @@ private fun SettingsTab(
                     }
                     InfoHintButton(
                         title = "Báo thức",
-                        message = "Đặt số phút báo trước từng ca, đếm ngược theo Giờ:Phút:Giây, báo thức tự do theo ngày/giờ và đồng bộ rung đồng hồ.",
+                        message = "- Đặt số phút báo trước từng ca và đếm ngược theo Giờ:Phút:Giây.\n- Đặt báo thức tự do theo ngày/giờ và đồng bộ rung đồng hồ.",
                         onShowInfo = onShowInfo
                     )
                 }
