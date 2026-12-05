@@ -19,6 +19,7 @@ object WatchPulseEngine {
     const val PRE_TRIGGER_LEAD_MS = 2_000L
     const val SNOOZE_PAUSE_MS = 58_000L
     const val SNOOZE_LEAD_TO_60S_MS = 2_000L
+    const val WATCH_PREWAKE_LEAD_MS = 4_000L
 
     private val WATCH_COMPANION_PACKAGES = listOf(
         "com.huawei.health",
