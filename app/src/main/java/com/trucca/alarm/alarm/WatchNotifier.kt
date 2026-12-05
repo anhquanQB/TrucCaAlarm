@@ -18,20 +18,16 @@ object WatchNotifier {
 
     const val WATCH_CHANNEL_ID = "trucca_huawei_watch_msg_v4"
 
-    @Volatile
-    private var cachedAvatarBitmap: Bitmap? = null
-
     fun loadAppAvatarBitmap(context: Context): Bitmap? {
-        cachedAvatarBitmap?.let { if (!it.isRecycled) return it }
         return try {
             val drawable = ContextCompat.getDrawable(context, R.mipmap.ic_launcher)
+                ?: ContextCompat.getDrawable(context, R.drawable.ic_launcher_foreground)
                 ?: context.packageManager.getApplicationIcon(context.packageName)
-            val size = 192
+            val size = 256
             val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bitmap)
             drawable.setBounds(0, 0, size, size)
             drawable.draw(canvas)
-            cachedAvatarBitmap = bitmap
             bitmap
         } catch (_: Exception) {
             null
