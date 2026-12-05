@@ -127,7 +127,7 @@ class AlarmService : Service() {
             stopAll()
             return@Runnable
         }
-        startVibCycle()
+        startSession()
     }
 
     private val napTickTask = object : Runnable {
@@ -307,6 +307,7 @@ class AlarmService : Service() {
 
     private fun startSession() {
         clearTimers()
+        releaseWakeLocks()
         val now = System.currentTimeMillis()
         endTimeMs = now + WINDOW_MS
         sessionActive = true
@@ -314,22 +315,8 @@ class AlarmService : Service() {
         seq = 1
 
         acquireWakeLocks()
-        updateFgNotif("Đang rung")
+        ensureForegroundImmediately("Đang rung")
         handler.postDelayed(expireTask, WINDOW_MS)
-        vibrateNow()
-        openPopup()
-        wakeWatchAndReassertPopup()
-        pushWatchPulse(seq)
-        handler.postDelayed(pulseTask, PULSE_INTERVAL_MS)
-    }
-
-    private fun startVibCycle() {
-        if (!sessionActive) return
-        handler.removeCallbacks(pulseTask)
-        vibActive = true
-        seq++
-        acquireWakeLocks()
-        updateFgNotif("Đang rung")
         vibrateNow()
         openPopup()
         wakeWatchAndReassertPopup()
@@ -541,7 +528,7 @@ class AlarmService : Service() {
                 "Báo thức • Đồng hồ",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Đẩy nhịp rung 1,0 giây sang đồng hồ thông minh"
+                description = "Đẩy nhịp rung 1,1 giây sang đồng hồ thông minh"
                 enableVibration(true)
                 vibrationPattern = VIB_PATTERN
                 setShowBadge(false)
