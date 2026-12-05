@@ -1,10 +1,12 @@
 package com.trucca.alarm.alarm
 
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
+import com.trucca.alarm.data.ScheduleRepository
 
 /**
  * Module báo thức dùng chung (WatchPulseEngine):
@@ -101,6 +103,22 @@ object WatchPulseEngine {
             }
         }
         startServiceSafely(context, intent)
+    }
+
+    fun resetAllNotificationsAndState(context: Context) {
+        try {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.cancelAll()
+        } catch (_: Exception) {
+        }
+        try {
+            val repo = ScheduleRepository(context)
+            val current = repo.getSettings()
+            if (current.napCountdownEndEpochMs != 0L) {
+                repo.saveSettings(current.copy(napCountdownEndEpochMs = 0L))
+            }
+        } catch (_: Exception) {
+        }
     }
 
     fun warmUpWatch(context: Context) {
