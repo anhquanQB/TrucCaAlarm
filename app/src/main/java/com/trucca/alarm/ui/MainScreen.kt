@@ -88,6 +88,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -96,16 +97,14 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
-import com.trucca.alarm.alarm.ShiftAlarmScheduler
 import com.trucca.alarm.alarm.UnifiedAlarmCoordinator
-import com.trucca.alarm.alarm.WakePopupActivity
-import com.trucca.alarm.alarm.WatchNotifier
 import com.trucca.alarm.data.ScheduleRepository
 import com.trucca.alarm.model.ActiveShiftInfo
 import com.trucca.alarm.model.AppSettings
@@ -126,9 +125,12 @@ import com.trucca.alarm.ui.theme.paletteFor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.DayOfWeek
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.YearMonth
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.UUID
 
@@ -162,6 +164,21 @@ private fun rememberLiveShiftGlowAlpha(): Float {
 
 private fun resolveLiveGlowColor(isMyKip: Boolean, accent: Color, highlightYellow: Color): Color {
     return if (isMyKip) highlightYellow else accent
+}
+
+private fun resolveLiveShiftRedTextColor(
+    accent: Color,
+    reflectionPrimary: Color,
+    reflectionSecondary: Color
+): Color {
+    val warmRedOrPinkCount = listOf(accent, reflectionPrimary, reflectionSecondary).count { c ->
+        c.red > 0.55f && c.blue > 0.30f
+    }
+    return if (warmRedOrPinkCount >= 1) {
+        Color(0xFFE04828)
+    } else {
+        Color(0xFFD9383A)
+    }
 }
 
 private fun Modifier.softAuraGlow(
@@ -243,6 +260,88 @@ private data class AlarmNotificationPayload(
     val title: String,
     val message: String
 )
+
+private data class NearestAlarmSummary(
+    val primaryLine: String,
+    val secondaryLine: String
+)
+
+private fun resolveNearestUpcomingAlarm(
+    repo: ScheduleRepository,
+    settings: AppSettings,
+    now: LocalDateTime,
+    activeCountdownEndEpochMs: Long
+): NearestAlarmSummary? {
+    data class Candidate(
+        val triggerAt: LocalDateTime,
+        val primaryLine: String,
+        val secondaryLine: String
+    )
+
+    val candidates = mutableListOf<Candidate>()
+    val dateFmt = DateTimeFormatter.ofPattern("dd/MM")
+    val timeFmt = DateTimeFormatter.ofPattern("HH:mm")
+
+    if (activeCountdownEndEpochMs > System.currentTimeMillis()) {
+        val endDt = LocalDateTime.ofInstant(
+            Instant.ofEpochMilli(activeCountdownEndEpochMs),
+            ZoneId.systemDefault()
+        )
+        if (endDt.isAfter(now)) {
+            candidates.add(
+                Candidate(
+                    triggerAt = endDt,
+                    primaryLine = "${endDt.format(timeFmt)} ${endDt.format(dateFmt)}",
+                    secondaryLine = "Đếm ngược"
+                )
+            )
+        }
+    }
+
+    if (settings.alarmEnabled) {
+        val activeKip = settings.effectiveKipForMonth(YearMonth.from(now))
+        val upcomingShifts = repo.getUpcomingShiftsForKip(activeKip, now, 6)
+        upcomingShifts.firstOrNull { it.alarmDateTime.isAfter(now) }?.let { shift ->
+            candidates.add(
+                Candidate(
+                    triggerAt = shift.alarmDateTime,
+                    primaryLine = "${shift.alarmDateTime.format(timeFmt)} ${shift.alarmDateTime.format(dateFmt)}",
+                    secondaryLine = shift.shiftType.displayName
+                )
+            )
+        }
+    }
+
+    val today = now.toLocalDate()
+    settings.customAlarms.filter { it.enabled }.forEach { item ->
+        val parsedDate = item.targetDate?.let {
+            try { LocalDate.parse(it) } catch (_: Exception) { null }
+        }
+        val candidateDt: LocalDateTime? = if (parsedDate != null) {
+            val dt = LocalDateTime.of(parsedDate, LocalTime.of(item.hour, item.minute))
+            if (dt.isAfter(now)) dt else null
+        } else {
+            val dtToday = LocalDateTime.of(today, LocalTime.of(item.hour, item.minute))
+            if (dtToday.isAfter(now)) dtToday else dtToday.plusDays(1)
+        }
+        if (candidateDt != null) {
+            val tag = item.label.trim().ifBlank { "Tự do" }
+            candidates.add(
+                Candidate(
+                    triggerAt = candidateDt,
+                    primaryLine = "${candidateDt.format(timeFmt)} ${candidateDt.format(dateFmt)}",
+                    secondaryLine = tag
+                )
+            )
+        }
+    }
+
+    val nearest = candidates.minByOrNull { it.triggerAt } ?: return null
+    return NearestAlarmSummary(
+        primaryLine = nearest.primaryLine,
+        secondaryLine = nearest.secondaryLine
+    )
+}
 
 private fun formatCountdownDurationLabel(totalSeconds: Long): String {
     val safeSec = totalSeconds.coerceAtLeast(1L)
@@ -616,6 +715,8 @@ fun MainScreen(
                     3 -> SettingsTab(
                         repo = repo,
                         settings = settings,
+                        now = now,
+                        schedulesVersion = schedulesVersion,
                         onShowInfo = showInfo,
                         onSave = onSettingsChanged,
                         onTestAlarm = onTestAlarm,
@@ -1760,12 +1861,19 @@ private fun ShiftCellBadge(
     modifier: Modifier
 ) {
     val p = LocalGlassPalette.current
+    val safePulse = glowPulse.coerceIn(0f, 1f)
+    val liveRedText = resolveLiveShiftRedTextColor(
+        accent = p.accent,
+        reflectionPrimary = p.reflectionPrimary,
+        reflectionSecondary = p.reflectionSecondary
+    )
     val bgColor = when {
         isConflict -> Color(0xFFEF4444).copy(alpha = 0.35f)
         else -> Color.White.copy(alpha = 0.09f)
     }
     val txtColor = when {
         isConflict -> Color(0xFFFECACA)
+        isLiveActive -> lerp(p.softWhite, liveRedText, safePulse)
         isHighlighted -> p.highlightYellow
         else -> p.softWhite
     }
@@ -1779,12 +1887,17 @@ private fun ShiftCellBadge(
                 .softAuraGlow(
                     enabled = isLiveActive,
                     glowColor = liveGlowColor,
-                    pulseAlpha = glowPulse,
+                    pulseAlpha = safePulse,
                     cornerRadius = 9.dp
                 )
                 .then(
                     when {
                         isConflict -> Modifier.border(1.4.dp, Color(0xFFEF4444), cellShape)
+                        isLiveActive -> Modifier.border(
+                            1.35.dp,
+                            liveRedText.copy(alpha = (0.25f + safePulse * 0.55f).coerceIn(0f, 1f)),
+                            cellShape
+                        )
                         isHighlighted -> Modifier.border(1.35.dp, p.highlightYellow.copy(alpha = 0.85f), cellShape)
                         else -> Modifier
                     }
@@ -2819,6 +2932,8 @@ private fun ImportTab(
 private fun SettingsTab(
     repo: ScheduleRepository,
     settings: AppSettings,
+    now: LocalDateTime,
+    schedulesVersion: Int,
     onShowInfo: (String, String) -> Unit,
     onSave: (AppSettings) -> Unit,
     onTestAlarm: () -> Unit,
@@ -2957,6 +3072,22 @@ private fun SettingsTab(
         remainingNapSec
     }
 
+    val activeCountdownEpoch = when {
+        localCountdownRunning && localCountdownTargetEpochMs > 0L -> localCountdownTargetEpochMs
+        settings.napCountdownEndEpochMs > 0L -> settings.napCountdownEndEpochMs
+        else -> 0L
+    }
+
+    val nearestAlarmSummary = remember(now, settings, customAlarms, schedulesVersion, activeCountdownEpoch) {
+        val previewSettings = settings.copy(customAlarms = customAlarms)
+        resolveNearestUpcomingAlarm(
+            repo = repo,
+            settings = previewSettings,
+            now = now,
+            activeCountdownEndEpochMs = activeCountdownEpoch
+        )
+    }
+
     val settingsListState = rememberLazyListState()
     LazyColumn(
         state = settingsListState,
@@ -3062,14 +3193,42 @@ private fun SettingsTab(
                             Text(
                                 text = "Sáng ${settings.morningAlarmBeforeMin}p • Chiều ${settings.afternoonAlarmBeforeMin}p • Khuya ${settings.nightAlarmBeforeMin}p$cdTag ▾",
                                 color = p.mutedText,
-                                fontSize = 13.sp,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 style = TextStyle(fontFeatureSettings = "tnum")
                             )
                         }
                     }
+                    if (nearestAlarmSummary != null) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(1.dp)
+                        ) {
+                            Text(
+                                text = nearestAlarmSummary.primaryLine,
+                                color = p.highlightYellow,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = TextStyle(fontFeatureSettings = "tnum")
+                            )
+                            Text(
+                                text = nearestAlarmSummary.secondaryLine,
+                                color = p.accent,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
                     InfoHintButton(
                         title = "Báo thức",
-                        message = "- Cài đặt số phút báo trước từng ca và đếm ngược.\n- Hỗ trợ báo thức tự do theo ngày/giờ và đồng bộ rung đồng hồ.",
+                        message = "- Góc phải hiển thị báo thức gần nhất tiếp theo (trừ Thử chuông).\n- Cài đặt số phút báo trước từng ca, đếm ngược và báo thức tự do.",
                         onShowInfo = onShowInfo
                     )
                 }
@@ -3949,3 +4108,10 @@ private fun Modifier.softVerticalFade(
             )
         }
     }
+```[cite: 9]
+
+### Các bước áp dụng và kiểm tra
+
+1. Xóa sạch nội dung cũ của **`MainScreen.kt`** trên GitHub Web, dán đè bản hoàn chỉnh này và bấm **Commit changes**[cite: 9].
+2. Đợi **Actions** build xong màu xanh, tải APK về cài đè lên điện thoại.
+3. Mở **Lịch tháng** và quan sát ô ca đang trực: chữ kíp sẽ nhấp nháy nhịp nhàng cùng ánh sáng hào quang (tắt thì hòa về chữ thường trên nền kính mờ, sáng thì lên sắc đỏ thẫm hài hòa)[cite: 9, 14].
