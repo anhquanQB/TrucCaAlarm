@@ -5,7 +5,6 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
-import androidx.core.content.ContextCompat
 import com.trucca.alarm.MainActivity
 import com.trucca.alarm.data.ScheduleRepository
 import com.trucca.alarm.model.CustomAlarmItem
@@ -17,73 +16,6 @@ import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-/**
- * Điều phối thống nhất luồng báo thức & đẩy rung đồng hồ thông minh (OOP).
- * Mọi loại báo thức (ca trực, đếm ngược, báo thức tự do, thử chuông) đều đi qua cùng một chuẩn kích hoạt.
- */
-interface AlarmTriggerCoordinator {
-    fun triggerNow(context: Context, title: String, detail: String)
-    fun startCountdownSeconds(context: Context, totalSeconds: Long, durationLabel: String)
-    fun pauseCountdown(context: Context, remainingSeconds: Long)
-    fun resumeCountdown(context: Context)
-    fun stopCountdown(context: Context)
-}
-
-object UnifiedAlarmCoordinator : AlarmTriggerCoordinator {
-    override fun triggerNow(context: Context, title: String, detail: String) {
-        val intent = Intent(context, AlarmService::class.java).apply {
-            action = AlarmService.ACTION_START_1H
-            putExtra(AlarmService.EXTRA_TITLE, title)
-            putExtra(AlarmService.EXTRA_DETAIL, detail)
-        }
-        startServiceSafely(context, intent)
-    }
-
-    override fun startCountdownSeconds(context: Context, totalSeconds: Long, durationLabel: String) {
-        val safeSec = totalSeconds.coerceIn(1L, 24L * 3600L)
-        val resolvedLabel = durationLabel.ifBlank { ShiftAlarmScheduler.formatHms(safeSec) }
-        val intent = Intent(context, AlarmService::class.java).apply {
-            action = AlarmService.ACTION_START_NAP_TIMER
-            putExtra(AlarmService.EXTRA_NAP_SECONDS, safeSec)
-            putExtra(AlarmService.EXTRA_NAP_LABEL, resolvedLabel)
-        }
-        startServiceSafely(context, intent)
-    }
-
-    override fun pauseCountdown(context: Context, remainingSeconds: Long) {
-        val intent = Intent(context, AlarmService::class.java).apply {
-            action = AlarmService.ACTION_PAUSE_NAP_TIMER
-            putExtra(AlarmService.EXTRA_NAP_SECONDS, remainingSeconds.coerceAtLeast(0L))
-        }
-        startServiceSafely(context, intent)
-    }
-
-    override fun resumeCountdown(context: Context) {
-        val intent = Intent(context, AlarmService::class.java).apply {
-            action = AlarmService.ACTION_RESUME_NAP_TIMER
-        }
-        startServiceSafely(context, intent)
-    }
-
-    override fun stopCountdown(context: Context) {
-        val intent = Intent(context, AlarmService::class.java).apply {
-            action = AlarmService.ACTION_STOP_NAP_TIMER
-        }
-        startServiceSafely(context, intent)
-    }
-
-    private fun startServiceSafely(context: Context, intent: Intent) {
-        try {
-            ContextCompat.startForegroundService(context, intent)
-        } catch (_: Exception) {
-            try {
-                context.startService(intent)
-            } catch (_: Exception) {
-            }
-        }
-    }
-}
-
 object ShiftAlarmScheduler {
 
     private const val MAX_SCHEDULED_ALARMS = 20
@@ -91,23 +23,13 @@ object ShiftAlarmScheduler {
     private const val TEST_REQUEST_CODE = 9999
 
     fun warmUpWatchService(context: Context) {
-        val intent = Intent(context, AlarmService::class.java).apply {
-            action = AlarmService.ACTION_WARMUP_WATCH
-        }
-        try {
-            ContextCompat.startForegroundService(context, intent)
-        } catch (_: Exception) {
-            try {
-                context.startService(intent)
-            } catch (_: Exception) {
-            }
-        }
+        WatchPulseEngine.warmUpWatch(context)
     }
 
     fun startNapCountdownSeconds(context: Context, totalSeconds: Long, durationLabel: String) {
         val safeSec = totalSeconds.coerceIn(1L, 24L * 3600L)
         val label = durationLabel.ifBlank { formatHms(safeSec) }
-        UnifiedAlarmCoordinator.startCountdownSeconds(context, safeSec, label)
+        WatchPulseEngine.startCountdown(context, safeSec, label)
     }
 
     fun startNapCountdown(context: Context, minutes: Int) {
@@ -125,18 +47,18 @@ object ShiftAlarmScheduler {
     }
 
     fun pauseNapCountdown(context: Context, remainingSeconds: Long) {
-        UnifiedAlarmCoordinator.pauseCountdown(context, remainingSeconds)
+        WatchPulseEngine.pauseCountdown(context, remainingSeconds)
     }
 
     fun resumeNapCountdown(context: Context) {
-        UnifiedAlarmCoordinator.resumeCountdown(context)
+        WatchPulseEngine.resumeCountdown(context)
     }
 
     fun stopNapCountdown(context: Context) {
         val repo = ScheduleRepository(context)
         val current = repo.getSettings()
         repo.saveSettings(current.copy(napCountdownEndEpochMs = 0L))
-        UnifiedAlarmCoordinator.stopCountdown(context)
+        WatchPulseEngine.stopCountdown(context)
     }
 
     fun cancelNapCountdown(context: Context) {
@@ -178,7 +100,7 @@ object ShiftAlarmScheduler {
                 val triggerMillis = shift.alarmDateTime
                     .atZone(ZoneId.systemDefault())
                     .toInstant()
-                    .toEpochMilli()
+                    .toEpochMilli() - WatchPulseEngine.PRE_TRIGGER_LEAD_MS
 
                 val range = settings.shiftTimeConfig.formattedRange(shift.shiftType)
                 val title = "Báo thức"
@@ -215,7 +137,7 @@ object ShiftAlarmScheduler {
                 val triggerMillis = candidateDt
                     .atZone(ZoneId.systemDefault())
                     .toInstant()
-                    .toEpochMilli()
+                    .toEpochMilli() - WatchPulseEngine.PRE_TRIGGER_LEAD_MS
                 val detail = buildCustomAlarmDetail(item)
                 scheduleExact(
                     context = context,
@@ -234,7 +156,8 @@ object ShiftAlarmScheduler {
 
     fun scheduleTestAlarm(context: Context, delaySeconds: Long = 5) {
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val triggerAtMillis = System.currentTimeMillis() + delaySeconds * 1000L
+        val effectiveDelayMs = (delaySeconds * 1_000L - WatchPulseEngine.PRE_TRIGGER_LEAD_MS).coerceAtLeast(0L)
+        val triggerAtMillis = System.currentTimeMillis() + effectiveDelayMs
         scheduleExact(
             context = context,
             alarmManager = alarmManager,
