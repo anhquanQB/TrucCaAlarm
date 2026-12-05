@@ -7,7 +7,6 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.os.Build
@@ -47,37 +46,9 @@ class AlarmService : Service() {
         private const val PULSE_ID = 8801
 
         private const val WINDOW_MS = 60L * 60L * 1000L
-        private const val SNOOZE_MS = 60L * 1000L
         private const val PULSE_INTERVAL_MS = 1_100L
         private const val POPUP_REASSERT_DELAY_MS = 900L
         private val VIB_PATTERN = longArrayOf(0, 750, 150, 750)
-
-        private val COMPANION_WATCH_PACKAGES = listOf(
-            "com.huawei.health",
-            "com.garmin.android.apps.connectmobile",
-            "com.mi.health",
-            "com.huami.watch.hmwatchmanager",
-            "com.samsung.android.app.watchmanager"
-        )
-
-        fun warmUpWatchApp(context: Context): Boolean {
-            val pm = context.packageManager
-            for (pkg in COMPANION_WATCH_PACKAGES) {
-                try {
-                    pm.getPackageInfo(pkg, 0)
-                    val launchIntent = pm.getLaunchIntentForPackage(pkg)?.apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    if (launchIntent != null) {
-                        context.startActivity(launchIntent)
-                        return true
-                    }
-                } catch (_: PackageManager.NameNotFoundException) {
-                } catch (_: Exception) {
-                }
-            }
-            return false
-        }
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -134,12 +105,12 @@ class AlarmService : Service() {
     private val napTickTask = object : Runnable {
         override fun run() {
             if (countdownPaused || countdownTargetEpochMs <= 0L) return
-            val nextRemaining = (countdownTargetEpochMs - System.currentTimeMillis()).coerceAtLeast(0L)
-            countdownRemainingMs = nextRemaining
-            if (nextRemaining <= 0L) {
+            val remainingMs = (countdownTargetEpochMs - System.currentTimeMillis()).coerceAtLeast(0L)
+            countdownRemainingMs = remainingMs
+            if (remainingMs <= WatchPulseEngine.PRE_TRIGGER_LEAD_MS) {
                 completeCountdownSession()
             } else {
-                val nextDelay = minOf(1_000L, nextRemaining)
+                val nextDelay = minOf(1_000L, remainingMs - WatchPulseEngine.PRE_TRIGGER_LEAD_MS).coerceAtLeast(100L)
                 handler.postDelayed(this, nextDelay)
             }
         }
@@ -186,8 +157,7 @@ class AlarmService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         createChannels()
-        val action = intent?.action
-        when (action) {
+        when (intent?.action) {
             ACTION_START_1H -> {
                 shiftTitle = intent.getStringExtra(EXTRA_TITLE)?.ifBlank { "Báo thức" } ?: "Báo thức"
                 shiftDetail = intent.getStringExtra(EXTRA_DETAIL)?.ifBlank { "Đến giờ trực" } ?: "Đến giờ trực"
@@ -223,16 +193,12 @@ class AlarmService : Service() {
             ACTION_RESUME_NAP_TIMER -> {
                 if (countdownRemainingMs > 0L) {
                     countdownPaused = false
-                    val nowMs = System.currentTimeMillis()
-                    val targetEpoch = nowMs + countdownRemainingMs
+                    val targetEpoch = System.currentTimeMillis() + countdownRemainingMs
                     countdownTargetEpochMs = targetEpoch
                     val repo = ScheduleRepository(this)
                     repo.saveSettings(repo.getSettings().copy(napCountdownEndEpochMs = targetEpoch))
                     updateFgNotif("Đang đếm ngược")
-                    handler.removeCallbacks(napTickTask)
-                    handler.removeCallbacks(napFinishTask)
-                    handler.postDelayed(napTickTask, minOf(1_000L, countdownRemainingMs))
-                    handler.postDelayed(napFinishTask, countdownRemainingMs)
+                    scheduleCountdownTimers(countdownRemainingMs)
                 }
             }
             ACTION_STOP_NAP_TIMER -> {
@@ -251,7 +217,7 @@ class AlarmService : Service() {
             ACTION_WARMUP_WATCH -> {
                 ensureForegroundImmediately("Đồng bộ đồng hồ")
                 handler.postDelayed({
-                    warmUpWatchApp(this)
+                    WatchPulseEngine.wakeWatchCompanion(this)
                     if (!sessionActive && countdownRemainingMs <= 0L) {
                         stopForeground(STOP_FOREGROUND_REMOVE)
                         stopSelf()
@@ -259,8 +225,8 @@ class AlarmService : Service() {
                 }, 250L)
             }
             ACTION_SNOOZE_1MIN -> {
-                if (!sessionActive) ensureForegroundImmediately("Tạm ngừng 1 phút")
-                snooze1Min()
+                if (!sessionActive) ensureForegroundImmediately("Tạm ngừng 58 giây")
+                snoozeWithLead()
             }
             ACTION_CANCEL_1H -> {
                 ensureForegroundImmediately("Đang hủy báo thức")
@@ -277,6 +243,14 @@ class AlarmService : Service() {
         return START_NOT_STICKY
     }
 
+    private fun scheduleCountdownTimers(totalMs: Long) {
+        handler.removeCallbacks(napTickTask)
+        handler.removeCallbacks(napFinishTask)
+        val leadDelayMs = (totalMs - WatchPulseEngine.PRE_TRIGGER_LEAD_MS).coerceAtLeast(0L)
+        handler.postDelayed(napTickTask, minOf(1_000L, leadDelayMs).coerceAtLeast(100L))
+        handler.postDelayed(napFinishTask, leadDelayMs)
+    }
+
     private fun ensureForegroundImmediately(statusText: String) {
         try {
             val notif = buildFgNotif(statusText)
@@ -290,8 +264,6 @@ class AlarmService : Service() {
     }
 
     private fun startNapCountdownSeconds(totalSeconds: Long, label: String) {
-        handler.removeCallbacks(napTickTask)
-        handler.removeCallbacks(napFinishTask)
         val delayMs = totalSeconds * 1_000L
         val targetEpoch = System.currentTimeMillis() + delayMs
         val mins = ((totalSeconds + 59L) / 60L).toInt().coerceIn(1, 180)
@@ -310,9 +282,8 @@ class AlarmService : Service() {
         )
         acquireWakeLocks()
         updateFgNotif("Đếm ngược $label")
-        handler.postDelayed({ warmUpWatchApp(this) }, 300L)
-        handler.postDelayed(napTickTask, minOf(1_000L, delayMs))
-        handler.postDelayed(napFinishTask, delayMs)
+        handler.postDelayed({ WatchPulseEngine.wakeWatchCompanion(this) }, 300L)
+        scheduleCountdownTimers(delayMs)
     }
 
     private fun startSession() {
@@ -334,7 +305,7 @@ class AlarmService : Service() {
         handler.postDelayed(pulseTask, PULSE_INTERVAL_MS)
     }
 
-    private fun snooze1Min() {
+    private fun snoozeWithLead() {
         if (!sessionActive) {
             sessionActive = true
             endTimeMs = System.currentTimeMillis() + WINDOW_MS
@@ -352,9 +323,9 @@ class AlarmService : Service() {
             return
         }
 
-        updateFgNotif("Tạm ngừng 1 phút")
+        updateFgNotif("Tạm ngừng 58 giây")
         handler.postDelayed(expireTask, rem)
-        handler.postDelayed(resumeTask, minOf(SNOOZE_MS, rem))
+        handler.postDelayed(resumeTask, minOf(WatchPulseEngine.SNOOZE_PAUSE_MS, rem))
     }
 
     private fun stopAll() {
@@ -373,7 +344,7 @@ class AlarmService : Service() {
     }
 
     private fun wakeWatchAndReassertPopup() {
-        val launched = warmUpWatchApp(this)
+        val launched = WatchPulseEngine.wakeWatchCompanion(this)
         if (launched) {
             handler.removeCallbacks(reassertPopupTask)
             handler.postDelayed(reassertPopupTask, POPUP_REASSERT_DELAY_MS)
@@ -427,12 +398,7 @@ class AlarmService : Service() {
         nm.cancel(PULSE_ID)
 
         val openPopupPi = createOpenPopupPendingIntent(7000 + (n % 100))
-        val cancelPi = PendingIntent.getService(
-            this,
-            9000 + (n % 100),
-            Intent(this, AlarmService::class.java).apply { action = ACTION_CANCEL_1H },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        val cancelPi = WatchPulseEngine.createCancelPendingIntent(this, 9000 + (n % 100))
 
         val notif = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_alarm)
@@ -459,12 +425,7 @@ class AlarmService : Service() {
 
     private fun buildFgNotif(text: String) = run {
         val openPopupPi = createOpenPopupPendingIntent(7700)
-        val cancelPi = PendingIntent.getService(
-            this,
-            999,
-            Intent(this, AlarmService::class.java).apply { action = ACTION_CANCEL_1H },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        val cancelPi = WatchPulseEngine.createCancelPendingIntent(this, 999)
         NotificationCompat.Builder(this, FG_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_alarm)
             .setLargeIcon(WatchNotifier.loadAppAvatarBitmap(this))
