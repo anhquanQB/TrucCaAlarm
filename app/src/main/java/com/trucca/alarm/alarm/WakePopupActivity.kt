@@ -13,7 +13,6 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.TextView
 import androidx.activity.ComponentActivity
-import androidx.core.content.ContextCompat
 import com.trucca.alarm.R
 
 class WakePopupActivity : ComponentActivity() {
@@ -62,18 +61,12 @@ class WakePopupActivity : ComponentActivity() {
         bindIntentText(intent)
 
         findViewById<Button>(R.id.btnSnooze1Min).setOnClickListener {
-            ContextCompat.startForegroundService(
-                this,
-                Intent(this, AlarmService::class.java).apply { action = AlarmService.ACTION_SNOOZE_1MIN }
-            )
+            WatchPulseEngine.snoozeOneMinuteWithLead(this)
             finish()
         }
 
         findViewById<Button>(R.id.btnCancelHour).setOnClickListener {
-            ContextCompat.startForegroundService(
-                this,
-                Intent(this, AlarmService::class.java).apply { action = AlarmService.ACTION_CANCEL_1H }
-            )
+            WatchPulseEngine.cancelAlarmSession(this)
             finish()
         }
 
