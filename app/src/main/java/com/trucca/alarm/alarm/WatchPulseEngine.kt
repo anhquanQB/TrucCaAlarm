@@ -1,0 +1,138 @@
+package com.trucca.alarm.alarm
+
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
+
+/**
+ * Module báo thức dùng chung (WatchPulseEngine):
+ * - Chứa cơ chế đánh thức ứng dụng đồng hồ (com.huawei.health...), reset thông báo sạch
+ *   và điều phối nhịp báo thức thống nhất cho mọi loại báo thức (Thử chuông, Tự do, Đếm ngược, Trực ca).
+ * - Hỗ trợ mốc đệm 2 giây trước giờ nổ / trước khi hết 60 giây tạm ngưng (tạm ngưng 58 giây + 2 giây xử lý).
+ */
+object WatchPulseEngine {
+
+    const val PRE_TRIGGER_LEAD_MS = 2_000L
+    const val SNOOZE_PAUSE_MS = 58_000L
+    const val SNOOZE_LEAD_TO_60S_MS = 2_000L
+
+    private val WATCH_COMPANION_PACKAGES = listOf(
+        "com.huawei.health",
+        "com.garmin.android.apps.connectmobile",
+        "com.mi.health",
+        "com.huami.watch.hmwatchmanager",
+        "com.samsung.android.app.watchmanager"
+    )
+
+    fun wakeWatchCompanion(context: Context): Boolean {
+        val pm = context.packageManager
+        for (pkg in WATCH_COMPANION_PACKAGES) {
+            try {
+                pm.getPackageInfo(pkg, 0)
+                val launchIntent = pm.getLaunchIntentForPackage(pkg)?.apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (launchIntent != null) {
+                    context.startActivity(launchIntent)
+                    return true
+                }
+            } catch (_: PackageManager.NameNotFoundException) {
+            } catch (_: Exception) {
+            }
+        }
+        return false
+    }
+
+    fun triggerFreshAlarm(context: Context, title: String, detail: String) {
+        val intent = Intent(context, AlarmService::class.java).apply {
+            action = AlarmService.ACTION_START_1H
+            putExtra(AlarmService.EXTRA_TITLE, title)
+            putExtra(AlarmService.EXTRA_DETAIL, detail)
+        }
+        startServiceSafely(context, intent)
+    }
+
+    fun startCountdown(context: Context, totalSeconds: Long, durationLabel: String) {
+        val safeSec = totalSeconds.coerceIn(1L, 24L * 3600L)
+        val intent = Intent(context, AlarmService::class.java).apply {
+            action = AlarmService.ACTION_START_NAP_TIMER
+            putExtra(AlarmService.EXTRA_NAP_SECONDS, safeSec)
+            putExtra(AlarmService.EXTRA_NAP_LABEL, durationLabel)
+        }
+        startServiceSafely(context, intent)
+    }
+
+    fun pauseCountdown(context: Context, remainingSeconds: Long) {
+        val intent = Intent(context, AlarmService::class.java).apply {
+            action = AlarmService.ACTION_PAUSE_NAP_TIMER
+            putExtra(AlarmService.EXTRA_NAP_SECONDS, remainingSeconds.coerceAtLeast(0L))
+        }
+        startServiceSafely(context, intent)
+    }
+
+    fun resumeCountdown(context: Context) {
+        val intent = Intent(context, AlarmService::class.java).apply {
+            action = AlarmService.ACTION_RESUME_NAP_TIMER
+        }
+        startServiceSafely(context, intent)
+    }
+
+    fun stopCountdown(context: Context) {
+        val intent = Intent(context, AlarmService::class.java).apply {
+            action = AlarmService.ACTION_STOP_NAP_TIMER
+        }
+        startServiceSafely(context, intent)
+    }
+
+    fun snoozeOneMinuteWithLead(context: Context) {
+        val intent = Intent(context, AlarmService::class.java).apply {
+            action = AlarmService.ACTION_SNOOZE_1MIN
+        }
+        startServiceSafely(context, intent)
+    }
+
+    fun cancelAlarmSession(context: Context, extraNotifId: Int = -1) {
+        val intent = Intent(context, AlarmService::class.java).apply {
+            action = AlarmService.ACTION_CANCEL_1H
+            if (extraNotifId > 0) {
+                putExtra(AlarmService.EXTRA_NOTIF_ID, extraNotifId)
+            }
+        }
+        startServiceSafely(context, intent)
+    }
+
+    fun warmUpWatch(context: Context) {
+        val intent = Intent(context, AlarmService::class.java).apply {
+            action = AlarmService.ACTION_WARMUP_WATCH
+        }
+        startServiceSafely(context, intent)
+    }
+
+    fun createCancelPendingIntent(context: Context, requestCode: Int, extraNotifId: Int = -1): PendingIntent {
+        val intent = Intent(context, AlarmService::class.java).apply {
+            action = AlarmService.ACTION_CANCEL_1H
+            if (extraNotifId > 0) {
+                putExtra(AlarmService.EXTRA_NOTIF_ID, extraNotifId)
+            }
+        }
+        return PendingIntent.getService(
+            context,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun startServiceSafely(context: Context, intent: Intent) {
+        try {
+            ContextCompat.startForegroundService(context, intent)
+        } catch (_: Exception) {
+            try {
+                context.startService(intent)
+            } catch (_: Exception) {
+            }
+        }
+    }
+}
