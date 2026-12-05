@@ -46,7 +46,7 @@ class AlarmService : Service() {
         private const val PULSE_ID = 8801
 
         private const val WINDOW_MS = 60L * 60L * 1000L
-        private const val PULSE_INTERVAL_MS = 1_100L
+        private const val PHONE_VIB_INTERVAL_MS = 1_100L
         private const val POPUP_REASSERT_DELAY_MS = 900L
         private val VIB_PATTERN = longArrayOf(0, 750, 150, 750)
     }
@@ -61,7 +61,8 @@ class AlarmService : Service() {
     private var endTimeMs = 0L
     private var sessionActive = false
     private var vibActive = false
-    private var seq = 0
+    private var phoneSeq = 0
+    private var watchSeq = 0
 
     private var countdownTargetEpochMs = 0L
     private var countdownRemainingMs = 0L
@@ -80,7 +81,8 @@ class AlarmService : Service() {
         WatchPulseEngine.wakeWatchCompanion(this)
     }
 
-    private val pulseTask = object : Runnable {
+    // Nhánh 1 (Điện thoại): rung thiết bị và duy trì pop-up
+    private val phoneBranchTask = object : Runnable {
         override fun run() {
             if (!sessionActive) return
             if (System.currentTimeMillis() >= endTimeMs) {
@@ -89,13 +91,31 @@ class AlarmService : Service() {
             }
             if (!vibActive) return
 
-            seq++
-            if (seq % 15 == 0) {
+            phoneSeq++
+            if (phoneSeq % 15 == 0) {
+                openPopup()
+            }
+            vibratePhoneBranch()
+            handler.postDelayed(this, PHONE_VIB_INTERVAL_MS)
+        }
+    }
+
+    // Nhánh 2 (Đồng hồ): đánh thức ứng dụng đồng hồ và đẩy thông báo nhịp 2,2 giây
+    private val watchBranchTask = object : Runnable {
+        override fun run() {
+            if (!sessionActive) return
+            if (System.currentTimeMillis() >= endTimeMs) {
+                stopAll()
+                return
+            }
+            if (!vibActive) return
+
+            watchSeq++
+            if (watchSeq % 8 == 0) {
                 wakeWatchAndReassertPopup()
             }
-            vibrateNow()
-            pushWatchPulse(seq)
-            handler.postDelayed(this, PULSE_INTERVAL_MS)
+            pushWatchBranchPulse(watchSeq)
+            handler.postDelayed(this, WatchPulseEngine.WATCH_PULSE_INTERVAL_MS)
         }
     }
 
@@ -296,16 +316,22 @@ class AlarmService : Service() {
         endTimeMs = now + WINDOW_MS
         sessionActive = true
         vibActive = true
-        seq = 1
+        phoneSeq = 1
+        watchSeq = 1
 
         acquireWakeLocks()
         ensureForegroundImmediately("Đang rung")
         handler.postDelayed(expireTask, WINDOW_MS)
-        vibrateNow()
+
+        // Nhánh điện thoại
+        vibratePhoneBranch()
         openPopup()
+        handler.postDelayed(phoneBranchTask, PHONE_VIB_INTERVAL_MS)
+
+        // Nhánh đồng hồ (nhịp 2,2 giây)
         wakeWatchAndReassertPopup()
-        pushWatchPulse(seq)
-        handler.postDelayed(pulseTask, PULSE_INTERVAL_MS)
+        pushWatchBranchPulse(watchSeq)
+        handler.postDelayed(watchBranchTask, WatchPulseEngine.WATCH_PULSE_INTERVAL_MS)
     }
 
     private fun snoozeWithLead() {
@@ -338,7 +364,8 @@ class AlarmService : Service() {
     private fun resetSessionVariables() {
         sessionActive = false
         vibActive = false
-        seq = 0
+        phoneSeq = 0
+        watchSeq = 0
         endTimeMs = 0L
         shiftTitle = "Báo thức"
         shiftDetail = ""
@@ -392,7 +419,7 @@ class AlarmService : Service() {
         }
     }
 
-    private fun vibrateNow() {
+    private fun vibratePhoneBranch() {
         val v = vibrator ?: return
         val effect = VibrationEffect.createWaveform(VIB_PATTERN, -1)
         val attrs = AudioAttributes.Builder()
@@ -409,7 +436,7 @@ class AlarmService : Service() {
         }
     }
 
-    private fun pushWatchPulse(n: Int) {
+    private fun pushWatchBranchPulse(n: Int) {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.cancel(PULSE_ID)
 
@@ -500,7 +527,8 @@ class AlarmService : Service() {
     }
 
     private fun clearTimers() {
-        handler.removeCallbacks(pulseTask)
+        handler.removeCallbacks(phoneBranchTask)
+        handler.removeCallbacks(watchBranchTask)
         handler.removeCallbacks(resumeTask)
         handler.removeCallbacks(expireTask)
         handler.removeCallbacks(napTickTask)
@@ -517,7 +545,7 @@ class AlarmService : Service() {
                 "Báo thức • Đồng hồ",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Đẩy nhịp rung 1,1 giây sang đồng hồ thông minh"
+                description = "Đẩy nhịp rung 2,2 giây sang đồng hồ thông minh"
                 enableVibration(true)
                 vibrationPattern = VIB_PATTERN
                 setShowBadge(false)
