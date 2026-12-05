@@ -205,6 +205,7 @@ class AlarmService : Service() {
                 countdownPaused = false
                 countdownTargetEpochMs = 0L
                 countdownRemainingMs = 0L
+                countdownConfiguredLabel = ""
                 handler.removeCallbacks(napTickTask)
                 handler.removeCallbacks(napFinishTask)
                 val repo = ScheduleRepository(this)
@@ -230,10 +231,6 @@ class AlarmService : Service() {
             }
             ACTION_CANCEL_1H -> {
                 ensureForegroundImmediately("Đang hủy báo thức")
-                val extraNotifId = intent.getIntExtra(EXTRA_NOTIF_ID, -1)
-                if (extraNotifId > 0) {
-                    (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(extraNotifId)
-                }
                 stopAll()
             }
             else -> {
@@ -328,15 +325,24 @@ class AlarmService : Service() {
         handler.postDelayed(resumeTask, minOf(WatchPulseEngine.SNOOZE_PAUSE_MS, rem))
     }
 
-    private fun stopAll() {
+    private fun resetSessionVariables() {
         sessionActive = false
         vibActive = false
+        seq = 0
+        endTimeMs = 0L
+        shiftTitle = "Báo thức"
+        shiftDetail = ""
         countdownPaused = false
         countdownTargetEpochMs = 0L
         countdownRemainingMs = 0L
+        countdownConfiguredLabel = ""
+    }
+
+    private fun stopAll() {
         clearTimers()
         vibrator?.cancel()
-        cancelPulseNotif()
+        resetSessionVariables()
+        WatchPulseEngine.resetAllNotificationsAndState(this)
         releaseWakeLocks()
         sendBroadcast(Intent(WakePopupActivity.ACTION_CLOSE_POPUP).setPackage(packageName))
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -522,13 +528,9 @@ class AlarmService : Service() {
     }
 
     override fun onDestroy() {
-        sessionActive = false
-        vibActive = false
-        countdownPaused = false
-        countdownTargetEpochMs = 0L
-        countdownRemainingMs = 0L
         clearTimers()
         vibrator?.cancel()
+        resetSessionVariables()
         cancelPulseNotif()
         releaseWakeLocks()
         super.onDestroy()
