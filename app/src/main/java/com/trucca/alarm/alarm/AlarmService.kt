@@ -74,6 +74,12 @@ class AlarmService : Service() {
         }
     }
 
+    private val preWakeWatchTask = Runnable {
+        if (!sessionActive) return@Runnable
+        if (System.currentTimeMillis() >= endTimeMs) return@Runnable
+        WatchPulseEngine.wakeWatchCompanion(this)
+    }
+
     private val pulseTask = object : Runnable {
         override fun run() {
             if (!sessionActive) return
@@ -320,9 +326,13 @@ class AlarmService : Service() {
             return
         }
 
+        val snoozeDelayMs = minOf(WatchPulseEngine.SNOOZE_PAUSE_MS, rem)
+        val preWakeDelayMs = (snoozeDelayMs - WatchPulseEngine.WATCH_PREWAKE_LEAD_MS).coerceAtLeast(0L)
+
         updateFgNotif("Tạm ngừng 58 giây")
         handler.postDelayed(expireTask, rem)
-        handler.postDelayed(resumeTask, minOf(WatchPulseEngine.SNOOZE_PAUSE_MS, rem))
+        handler.postDelayed(preWakeWatchTask, preWakeDelayMs)
+        handler.postDelayed(resumeTask, snoozeDelayMs)
     }
 
     private fun resetSessionVariables() {
@@ -496,6 +506,7 @@ class AlarmService : Service() {
         handler.removeCallbacks(napTickTask)
         handler.removeCallbacks(napFinishTask)
         handler.removeCallbacks(reassertPopupTask)
+        handler.removeCallbacks(preWakeWatchTask)
     }
 
     private fun createChannels() {
