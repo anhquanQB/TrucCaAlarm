@@ -5,10 +5,16 @@ import android.os.Build
 import android.view.WindowManager
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -66,6 +72,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -119,6 +126,7 @@ import java.time.format.DateTimeFormatter
 import java.util.UUID
 
 private val UNIFORM_EDGE_FADE = 16.dp
+private const val LIVE_GLOW_DURATION_MS = 1900
 
 private val VI_UPPER_CHARS = setOf(
     'A', 'Ă', 'Â', 'B', 'C', 'D', 'Đ', 'E', 'Ê', 'G', 'H', 'I', 'K', 'L', 'M', 'N', 'O', 'Ô', 'Ơ', 'P', 'Q', 'R', 'S', 'T', 'U', 'Ư', 'V', 'X', 'Y',
@@ -129,6 +137,61 @@ private val VI_UPPER_CHARS = setOf(
     'Ú', 'Ù', 'Ủ', 'Ũ', 'Ụ', 'Ứ', 'Ừ', 'Ử', 'Ữ', 'Ự',
     'Ý', 'Ỳ', 'Ỷ', 'Ỹ', 'Ỵ'
 )
+
+@Composable
+private fun rememberLiveShiftGlowAlpha(): Float {
+    val transition = rememberInfiniteTransition(label = "live_shift_glow")
+    val pulse by transition.animateFloat(
+        initialValue = 0.22f,
+        targetValue = 0.72f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = LIVE_GLOW_DURATION_MS, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "live_shift_glow_alpha"
+    )
+    return pulse
+}
+
+private fun resolveLiveGlowColor(isMyKip: Boolean, accent: Color, highlightYellow: Color): Color {
+    return if (isMyKip) highlightYellow else accent
+}
+
+private fun Modifier.softAuraGlow(
+    enabled: Boolean,
+    glowColor: Color,
+    pulseAlpha: Float,
+    cornerRadius: Dp,
+    spread: Dp = 6.dp
+): Modifier {
+    if (!enabled) return this
+    return this.drawBehind {
+        val spreadPx = spread.toPx()
+        val rPx = cornerRadius.toPx() + spreadPx * 0.6f
+        val haloBrush = Brush.radialGradient(
+            colors = listOf(
+                glowColor.copy(alpha = (pulseAlpha * 0.42f).coerceIn(0f, 1f)),
+                glowColor.copy(alpha = (pulseAlpha * 0.16f).coerceIn(0f, 1f)),
+                Color.Transparent
+            ),
+            center = Offset(size.width / 2f, size.height / 2f),
+            radius = maxOf(size.width, size.height) * 0.65f + spreadPx
+        )
+        drawRoundRect(
+            brush = haloBrush,
+            topLeft = Offset(-spreadPx, -spreadPx),
+            size = Size(size.width + spreadPx * 2f, size.height + spreadPx * 2f),
+            cornerRadius = CornerRadius(rPx, rPx)
+        )
+        drawRoundRect(
+            color = glowColor.copy(alpha = pulseAlpha.coerceIn(0f, 1f)),
+            topLeft = Offset(-1.dp.toPx(), -1.dp.toPx()),
+            size = Size(size.width + 2.dp.toPx(), size.height + 2.dp.toPx()),
+            cornerRadius = CornerRadius(cornerRadius.toPx(), cornerRadius.toPx()),
+            style = Stroke(width = 1.6.dp.toPx())
+        )
+    }
+}
 
 private fun parsePersonEntries(raw: String): List<String> {
     if (raw.isBlank()) return emptyList()
@@ -495,6 +558,8 @@ fun MainScreen(
                     1 -> CalendarTab(
                         repo = repo,
                         settings = settings,
+                        now = now,
+                        activeShift = activeShift,
                         schedulesVersion = schedulesVersion,
                         isSelectedTab = pagerState.currentPage == 1,
                         onShowInfo = showInfo,
@@ -985,6 +1050,14 @@ private fun ActiveShiftHeroCard(
 ) {
     val p = LocalGlassPalette.current
     val shape = RoundedCornerShape(28.dp)
+    val glowPulse = rememberLiveShiftGlowAlpha()
+    val isMyKip = activeShift?.kip.equals(effectiveKip, ignoreCase = true)
+    val liveGlowColor = resolveLiveGlowColor(
+        isMyKip = isMyKip,
+        accent = p.accent,
+        highlightYellow = p.highlightYellow
+    )
+
     val baseGradient = Brush.linearGradient(
         colors = listOf(
             Color.White.copy(alpha = 0.20f),
@@ -1002,6 +1075,13 @@ private fun ActiveShiftHeroCard(
     Box(
         modifier = Modifier
             .fillMaxWidth()
+            .softAuraGlow(
+                enabled = activeShift != null,
+                glowColor = liveGlowColor,
+                pulseAlpha = glowPulse,
+                cornerRadius = 28.dp,
+                spread = 7.dp
+            )
             .clip(shape)
             .background(baseGradient)
             .background(glassSheen)
@@ -1012,7 +1092,6 @@ private fun ActiveShiftHeroCard(
             val range = settings.shiftTimeConfig.formattedRange(activeShift.shiftType)
             val remainingText = ScheduleRepository.formatCountdown(activeShift.remainingSeconds)
             val progress = 1f - (activeShift.remainingSeconds.toFloat() / activeShift.totalSeconds.toFloat())
-            val isMyKip = activeShift.kip.equals(effectiveKip, ignoreCase = true)
 
             Column {
                 Row(
@@ -1027,7 +1106,7 @@ private fun ActiveShiftHeroCard(
                     ) {
                         Text(
                             text = "ĐANG TRỰC",
-                            color = Color.White.copy(alpha = 0.78f),
+                            color = liveGlowColor.copy(alpha = (0.65f + glowPulse * 0.35f).coerceIn(0f, 1f)),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 1.4.sp
@@ -1261,9 +1340,95 @@ private fun UpcomingShiftRow(shift: UpcomingShiftInfo, settings: AppSettings) {
 }
 
 @Composable
+private fun MonthYearPickerDialog(
+    initialMonth: YearMonth,
+    onDismiss: () -> Unit,
+    onConfirm: (YearMonth) -> Unit
+) {
+    val p = LocalGlassPalette.current
+    var selectedMonth by remember(initialMonth) { mutableIntStateOf(initialMonth.monthValue) }
+    var yearText by remember(initialMonth) { mutableStateOf(initialMonth.year.toString()) }
+
+    BouncyGlassDialog(onDismissRequest = onDismiss) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(
+                text = "Chọn tháng / năm",
+                color = p.softWhite,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold
+            )
+
+            OutlinedTextField(
+                value = yearText,
+                onValueChange = { updated -> yearText = updated.filter { ch -> ch.isDigit() }.take(4) },
+                label = { Text("Năm", maxLines = 1, fontSize = 12.sp) },
+                singleLine = true,
+                textStyle = TextStyle(
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                    fontFeatureSettings = "tnum"
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                (1..12).chunked(4).forEach { rowMonths ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        rowMonths.forEach { m ->
+                            val isSelected = selectedMonth == m
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        if (isSelected) p.highlightYellow
+                                        else Color.White.copy(alpha = 0.08f)
+                                    )
+                                    .border(
+                                        1.dp,
+                                        if (isSelected) p.highlightYellow else Color.White.copy(alpha = 0.18f),
+                                        RoundedCornerShape(12.dp)
+                                    )
+                                    .clickable { selectedMonth = m }
+                                    .padding(vertical = 9.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "T$m",
+                                    color = if (isSelected) Color(0xFF0F172A) else p.softWhite,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    style = TextStyle(fontFeatureSettings = "tnum")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            DialogActionBar(
+                primaryLabel = "OK",
+                onPrimary = {
+                    val safeYear = (yearText.toIntOrNull() ?: initialMonth.year).coerceIn(1900, 2100)
+                    onConfirm(YearMonth.of(safeYear, selectedMonth.coerceIn(1, 12)))
+                },
+                dismissLabel = "Hủy",
+                onDismiss = onDismiss
+            )
+        }
+    }
+}
+
+@Composable
 private fun CalendarTab(
     repo: ScheduleRepository,
     settings: AppSettings,
+    now: LocalDateTime,
+    activeShift: ActiveShiftInfo?,
     schedulesVersion: Int,
     isSelectedTab: Boolean,
     onShowInfo: (String, String) -> Unit,
@@ -1278,7 +1443,7 @@ private fun CalendarTab(
     onOtherRolesChanged: () -> Unit
 ) {
     val p = LocalGlassPalette.current
-    val today = LocalDate.now()
+    val today = now.toLocalDate()
     var currentMonth by remember { mutableStateOf(YearMonth.from(today)) }
     val monthKip = remember(currentMonth, settings) {
         settings.effectiveKipForMonth(currentMonth)
@@ -1297,9 +1462,17 @@ private fun CalendarTab(
     val conflictCells = remember(kipConflicts) {
         ShiftSwapEngine.conflictCellKeys(kipConflicts)
     }
+    val glowPulse = rememberLiveShiftGlowAlpha()
+    val liveGlowColor = resolveLiveGlowColor(
+        isMyKip = activeShift?.kip.equals(monthKip, ignoreCase = true),
+        accent = p.accent,
+        highlightYellow = p.highlightYellow
+    )
+
     var editingDay by remember { mutableStateOf<DaySchedule?>(null) }
     var swapTargetDay by remember { mutableStateOf<LocalDate?>(null) }
     var showSwapDialog by remember { mutableStateOf(false) }
+    var showMonthYearPicker by remember { mutableStateOf(false) }
 
     LaunchedEffect(isSelectedTab) {
         if (isSelectedTab) {
@@ -1311,6 +1484,15 @@ private fun CalendarTab(
             val targetIndex = (nowDate.dayOfMonth - 1).coerceIn(0, targetMonth.lengthOfMonth() - 1)
             listState.scrollToItem(index = targetIndex, scrollOffset = 0)
         }
+    }
+
+    LaunchedEffect(currentMonth) {
+        val targetIndex = if (currentMonth == YearMonth.from(LocalDate.now())) {
+            (LocalDate.now().dayOfMonth - 1).coerceIn(0, currentMonth.lengthOfMonth() - 1)
+        } else {
+            0
+        }
+        listState.scrollToItem(index = targetIndex, scrollOffset = 0)
     }
 
     Column(
@@ -1326,12 +1508,24 @@ private fun CalendarTab(
             IconButton(onClick = { currentMonth = currentMonth.minusMonths(1) }) {
                 Icon(Icons.Default.KeyboardArrowLeft, contentDescription = "Tháng trước", tint = p.softWhite)
             }
-            Text(
-                text = "Tháng ${currentMonth.monthValue} / ${currentMonth.year}",
-                color = p.softWhite,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold
-            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.White.copy(alpha = 0.08f))
+                    .border(1.dp, p.accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                    .clickable { showMonthYearPicker = true }
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Tháng ${currentMonth.monthValue} / ${currentMonth.year}",
+                    color = p.softWhite,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    style = TextStyle(fontFeatureSettings = "tnum")
+                )
+            }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 IconButton(onClick = { currentMonth = currentMonth.plusMonths(1) }) {
                     Icon(Icons.Default.KeyboardArrowRight, contentDescription = "Tháng sau", tint = p.softWhite)
@@ -1351,7 +1545,7 @@ private fun CalendarTab(
                 }
                 InfoHintButton(
                     title = "Lịch tháng",
-                    message = "Chạm vào từng ngày để sửa ca và xem nhân sự. Bấm Đổi ca để đổi ca, chọn Kíp của tháng hoặc dọn bộ nhớ lịch tháng.",
+                    message = "Chạm vào Tháng / Năm để nhảy nhanh tới tháng năm bất kỳ. Chạm từng ngày để sửa ca và xem nhân sự; bấm Đổi ca để đổi ca hoặc quản lý tháng.",
                     onShowInfo = onShowInfo
                 )
             }
@@ -1394,7 +1588,14 @@ private fun CalendarTab(
                 items(daysInMonth) { dayNum ->
                     val date = currentMonth.atDay(dayNum)
                     val sched = monthSchedules[date.toString()] ?: DaySchedule(date.toString(), "-", "-", "-")
-                    val isToday = date == LocalDate.now()
+                    val isToday = date == today
+
+                    val isLiveMorning = isToday && activeShift?.shiftType == ShiftType.MORNING &&
+                        sched.morningKip.equals(activeShift.kip, ignoreCase = true)
+                    val isLiveAfternoon = isToday && activeShift?.shiftType == ShiftType.AFTERNOON &&
+                        sched.afternoonKip.equals(activeShift.kip, ignoreCase = true)
+                    val isLiveNight = isToday && activeShift?.shiftType == ShiftType.NIGHT &&
+                        sched.nightKip.equals(activeShift.kip, ignoreCase = true)
 
                     Box(
                         modifier = Modifier
@@ -1433,18 +1634,27 @@ private fun CalendarTab(
                                 kip = sched.morningKip,
                                 isHighlighted = sched.morningKip == monthKip,
                                 isConflict = (date.toString() to ShiftType.MORNING) in conflictCells,
+                                isLiveActive = isLiveMorning,
+                                liveGlowColor = liveGlowColor,
+                                glowPulse = glowPulse,
                                 modifier = Modifier.weight(1f)
                             )
                             ShiftCellBadge(
                                 kip = sched.afternoonKip,
                                 isHighlighted = sched.afternoonKip == monthKip,
                                 isConflict = (date.toString() to ShiftType.AFTERNOON) in conflictCells,
+                                isLiveActive = isLiveAfternoon,
+                                liveGlowColor = liveGlowColor,
+                                glowPulse = glowPulse,
                                 modifier = Modifier.weight(1f)
                             )
                             ShiftCellBadge(
                                 kip = sched.nightKip,
                                 isHighlighted = sched.nightKip == monthKip,
                                 isConflict = (date.toString() to ShiftType.NIGHT) in conflictCells,
+                                isLiveActive = isLiveNight,
+                                liveGlowColor = liveGlowColor,
+                                glowPulse = glowPulse,
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -1455,6 +1665,17 @@ private fun CalendarTab(
                 }
             }
         }
+    }
+
+    if (showMonthYearPicker) {
+        MonthYearPickerDialog(
+            initialMonth = currentMonth,
+            onDismiss = { showMonthYearPicker = false },
+            onConfirm = { pickedMonth ->
+                currentMonth = pickedMonth
+                showMonthYearPicker = false
+            }
+        )
     }
 
     editingDay?.let { day ->
@@ -1526,6 +1747,9 @@ private fun ShiftCellBadge(
     kip: String,
     isHighlighted: Boolean,
     isConflict: Boolean = false,
+    isLiveActive: Boolean = false,
+    liveGlowColor: Color = Color.Transparent,
+    glowPulse: Float = 0f,
     modifier: Modifier
 ) {
     val p = LocalGlassPalette.current
@@ -1543,6 +1767,13 @@ private fun ShiftCellBadge(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .softAuraGlow(
+                    enabled = isLiveActive,
+                    glowColor = liveGlowColor,
+                    pulseAlpha = glowPulse,
+                    cornerRadius = 9.dp,
+                    spread = 5.dp
+                )
                 .clip(RoundedCornerShape(9.dp))
                 .background(bgColor)
                 .then(
@@ -1555,7 +1786,7 @@ private fun ShiftCellBadge(
             Text(
                 text = if (isConflict) "$kip!" else kip,
                 color = txtColor,
-                fontWeight = if (isHighlighted || isConflict) FontWeight.ExtraBold else FontWeight.Medium,
+                fontWeight = if (isHighlighted || isConflict || isLiveActive) FontWeight.ExtraBold else FontWeight.Medium,
                 fontSize = 14.sp
             )
         }
