@@ -48,7 +48,7 @@ class AlarmService : Service() {
 
         private const val WINDOW_MS = 60L * 60L * 1000L
         private const val SNOOZE_MS = 60L * 1000L
-        private const val PULSE_INTERVAL_MS = 1_000L
+        private const val PULSE_INTERVAL_MS = 1_100L
         private const val POPUP_REASSERT_DELAY_MS = 900L
         private val VIB_PATTERN = longArrayOf(0, 750, 150, 750)
 
