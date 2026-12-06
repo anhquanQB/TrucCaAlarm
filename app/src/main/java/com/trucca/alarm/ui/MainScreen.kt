@@ -220,10 +220,6 @@ private fun Modifier.softAuraGlow(
     }
 }
 
-/**
- * Vẽ 2 tia sáng sao băng đối xứng chạy song song ngược chiều kim đồng hồ quanh viền bo tròn,
- * kéo theo đuôi ánh sáng mờ dần dọc theo chu vi.
- */
 private fun Modifier.dualMeteorBorder(
     enabled: Boolean,
     progress: Float,
@@ -1662,9 +1658,10 @@ private fun CalendarTab(
 ) {
     val p = LocalGlassPalette.current
     val today = now.toLocalDate()
-    val activeShiftDate = remember(activeShift) {
-        activeShift?.shiftDate?.let {
-            try { LocalDate.parse(it) } catch (_: Exception) { null }
+    val activeShiftDateStr = activeShift?.shiftDate
+    val activeShiftDate = remember(activeShiftDateStr) {
+        activeShiftDateStr?.let { rawDate ->
+            try { LocalDate.parse(rawDate) } catch (_: Exception) { null }
         }
     }
     var currentMonth by remember {
@@ -1815,9 +1812,10 @@ private fun CalendarTab(
             ) {
                 items(daysInMonth) { dayNum ->
                     val date = currentMonth.atDay(dayNum)
-                    val sched = monthSchedules[date.toString()] ?: DaySchedule(date.toString(), "-", "-", "-")
+                    val dateStr = date.toString()
+                    val sched = monthSchedules[dateStr] ?: DaySchedule(dateStr, "-", "-", "-")
                     val isToday = date == today
-                    val isActiveShiftRow = activeShift != null && date.toString() == activeShift.shiftDate
+                    val isActiveShiftRow = activeShift != null && dateStr == activeShift.shiftDate
 
                     val isLiveMorning = isActiveShiftRow && activeShift?.shiftType == ShiftType.MORNING &&
                         sched.morningKip.equals(activeShift.kip, ignoreCase = true)
@@ -1862,7 +1860,7 @@ private fun CalendarTab(
                             ShiftCellBadge(
                                 kip = sched.morningKip,
                                 isHighlighted = sched.morningKip == monthKip,
-                                isConflict = (date.toString() to ShiftType.MORNING) in conflictCells,
+                                isConflict = (dateStr to ShiftType.MORNING) in conflictCells,
                                 isLiveActive = isLiveMorning,
                                 liveGlowColor = liveGlowColor,
                                 glowPulse = glowPulse,
@@ -1872,7 +1870,7 @@ private fun CalendarTab(
                             ShiftCellBadge(
                                 kip = sched.afternoonKip,
                                 isHighlighted = sched.afternoonKip == monthKip,
-                                isConflict = (date.toString() to ShiftType.AFTERNOON) in conflictCells,
+                                isConflict = (dateStr to ShiftType.AFTERNOON) in conflictCells,
                                 isLiveActive = isLiveAfternoon,
                                 liveGlowColor = liveGlowColor,
                                 glowPulse = glowPulse,
@@ -1882,7 +1880,7 @@ private fun CalendarTab(
                             ShiftCellBadge(
                                 kip = sched.nightKip,
                                 isHighlighted = sched.nightKip == monthKip,
-                                isConflict = (date.toString() to ShiftType.NIGHT) in conflictCells,
+                                isConflict = (dateStr to ShiftType.NIGHT) in conflictCells,
                                 isLiveActive = isLiveNight,
                                 liveGlowColor = liveGlowColor,
                                 glowPulse = glowPulse,
