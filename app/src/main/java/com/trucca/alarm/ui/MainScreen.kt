@@ -7,6 +7,7 @@ import android.view.WindowManager
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -79,12 +80,14 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -136,6 +139,7 @@ import java.util.UUID
 
 private val UNIFORM_EDGE_FADE = 16.dp
 private const val LIVE_GLOW_DURATION_MS = 1650
+private const val METEOR_ORBIT_DURATION_MS = 3200
 
 private val VI_UPPER_CHARS = setOf(
     'A', 'Ă', 'Â', 'B', 'C', 'D', 'Đ', 'E', 'Ê', 'G', 'H', 'I', 'K', 'L', 'M', 'N', 'O', 'Ô', 'Ơ', 'P', 'Q', 'R', 'S', 'T', 'U', 'Ư', 'V', 'X', 'Y',
@@ -160,6 +164,21 @@ private fun rememberLiveShiftGlowAlpha(): Float {
         label = "live_shift_glow_alpha"
     )
     return pulse
+}
+
+@Composable
+private fun rememberMeteorOrbitProgress(): Float {
+    val transition = rememberInfiniteTransition(label = "meteor_orbit")
+    val progress by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = METEOR_ORBIT_DURATION_MS, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "meteor_orbit_progress"
+    )
+    return progress
 }
 
 private fun resolveLiveGlowColor(isMyKip: Boolean, accent: Color, highlightYellow: Color): Color {
@@ -198,6 +217,101 @@ private fun Modifier.softAuraGlow(
             size = size,
             cornerRadius = CornerRadius(rPx, rPx)
         )
+    }
+}
+
+/**
+ * Vẽ 2 tia sáng sao băng đối xứng chạy song song ngược chiều kim đồng hồ quanh viền bo tròn,
+ * kéo theo đuôi ánh sáng mờ dần dọc theo chu vi.
+ */
+private fun Modifier.dualMeteorBorder(
+    enabled: Boolean,
+    progress: Float,
+    beamColor: Color,
+    cornerRadius: Dp,
+    strokeWidth: Dp = 2.2.dp,
+    tailFraction: Float = 0.26f
+): Modifier {
+    if (!enabled) return this
+    return this.drawWithContent {
+        drawContent()
+        val w = size.width
+        val h = size.height
+        if (w <= 2f || h <= 2f) return@drawWithContent
+
+        val strokePx = strokeWidth.toPx()
+        val halfStroke = strokePx * 0.5f
+        val maxRadius = (minOf(w, h) * 0.5f - halfStroke).coerceAtLeast(1f)
+        val rPx = cornerRadius.toPx().coerceIn(1f, maxRadius)
+
+        val borderPath = Path().apply {
+            addRoundRect(
+                RoundRect(
+                    left = halfStroke,
+                    top = halfStroke,
+                    right = w - halfStroke,
+                    bottom = h - halfStroke,
+                    cornerRadius = CornerRadius(rPx, rPx)
+                )
+            )
+        }
+
+        val measure = PathMeasure()
+        measure.setPath(borderPath, true)
+        val totalLen = measure.length
+        if (totalLen <= 4f) return@drawWithContent
+
+        val safeProgress = ((progress % 1f) + 1f) % 1f
+        val ccwHeadFrac = (1f - safeProgress) % 1f
+        val safeTailFrac = tailFraction.coerceIn(0.08f, 0.42f)
+        val tailLen = totalLen * safeTailFrac
+        val segmentCount = 16
+        val coreWhite = lerp(beamColor, Color.White, 0.58f)
+
+        for (meteorIdx in 0..1) {
+            val headFrac = (ccwHeadFrac + meteorIdx * 0.5f) % 1f
+            val headDist = headFrac * totalLen
+
+            for (step in segmentCount downTo 1) {
+                val tStart = step.toFloat() / segmentCount.toFloat()
+                val tEnd = (step - 1).toFloat() / segmentCount.toFloat()
+                val distStart = (headDist + tStart * tailLen) % totalLen
+                val distEnd = (headDist + tEnd * tailLen) % totalLen
+
+                val intensity = (1f - tEnd) * (1f - tEnd)
+                val segColor = lerp(beamColor, coreWhite, intensity * 0.65f)
+                    .copy(alpha = (intensity * 0.92f).coerceIn(0f, 1f))
+                val segWidth = strokePx * (0.35f + 0.85f * intensity)
+
+                val segPath = Path()
+                if (distEnd <= distStart) {
+                    measure.getSegment(distEnd, distStart, segPath, true)
+                } else {
+                    measure.getSegment(distEnd, totalLen, segPath, true)
+                    measure.getSegment(0f, distStart, segPath, true)
+                }
+
+                drawPath(
+                    path = segPath,
+                    color = segColor,
+                    style = Stroke(width = segWidth, cap = StrokeCap.Round)
+                )
+            }
+
+            val headPos = measure.getPosition(headDist)
+            if (headPos != Offset.Unspecified) {
+                drawCircle(
+                    color = beamColor.copy(alpha = 0.34f),
+                    radius = strokePx * 2.5f,
+                    center = headPos
+                )
+                drawCircle(
+                    color = coreWhite.copy(alpha = 0.98f),
+                    radius = strokePx * 1.05f,
+                    center = headPos
+                )
+            }
+        }
     }
 }
 
@@ -1147,6 +1261,7 @@ private fun ActiveShiftHeroCard(
     val p = LocalGlassPalette.current
     val shape = RoundedCornerShape(28.dp)
     val glowPulse = rememberLiveShiftGlowAlpha()
+    val meteorProgress = rememberMeteorOrbitProgress()
     val isMyKip = activeShift?.kip.equals(effectiveKip, ignoreCase = true)
     val liveGlowColor = resolveLiveGlowColor(
         isMyKip = isMyKip,
@@ -1181,6 +1296,14 @@ private fun ActiveShiftHeroCard(
                 cornerRadius = 28.dp
             )
             .border(1.2.dp, rimBorder, shape)
+            .dualMeteorBorder(
+                enabled = activeShift != null,
+                progress = meteorProgress,
+                beamColor = liveGlowColor,
+                cornerRadius = 28.dp,
+                strokeWidth = 2.6.dp,
+                tailFraction = 0.24f
+            )
             .padding(20.dp)
     ) {
         if (activeShift != null) {
@@ -1539,7 +1662,14 @@ private fun CalendarTab(
 ) {
     val p = LocalGlassPalette.current
     val today = now.toLocalDate()
-    var currentMonth by remember { mutableStateOf(YearMonth.from(today)) }
+    val activeShiftDate = remember(activeShift) {
+        activeShift?.shiftDate?.let {
+            try { LocalDate.parse(it) } catch (_: Exception) { null }
+        }
+    }
+    var currentMonth by remember {
+        mutableStateOf(activeShiftDate?.let { YearMonth.from(it) } ?: YearMonth.from(today))
+    }
     val monthKip = remember(currentMonth, settings) {
         settings.effectiveKipForMonth(currentMonth)
     }
@@ -1558,6 +1688,7 @@ private fun CalendarTab(
         ShiftSwapEngine.conflictCellKeys(kipConflicts)
     }
     val glowPulse = rememberLiveShiftGlowAlpha()
+    val meteorProgress = rememberMeteorOrbitProgress()
     val liveGlowColor = resolveLiveGlowColor(
         isMyKip = activeShift?.kip.equals(monthKip, ignoreCase = true),
         accent = p.accent,
@@ -1569,25 +1700,27 @@ private fun CalendarTab(
     var showSwapDialog by remember { mutableStateOf(false) }
     var showMonthYearPicker by remember { mutableStateOf(false) }
 
-    LaunchedEffect(isSelectedTab) {
+    fun resolvePinnedTopIndex(month: YearMonth): Int {
+        val anchorDate = when {
+            activeShiftDate != null && YearMonth.from(activeShiftDate) == month -> activeShiftDate
+            month == YearMonth.from(today) -> today
+            else -> month.atDay(1)
+        }
+        return (anchorDate.dayOfMonth - 1).coerceIn(0, month.lengthOfMonth() - 1)
+    }
+
+    LaunchedEffect(isSelectedTab, activeShiftDate) {
         if (isSelectedTab) {
-            val nowDate = LocalDate.now()
-            val targetMonth = YearMonth.from(nowDate)
+            val targetMonth = activeShiftDate?.let { YearMonth.from(it) } ?: YearMonth.from(LocalDate.now())
             if (currentMonth != targetMonth) {
                 currentMonth = targetMonth
             }
-            val targetIndex = (nowDate.dayOfMonth - 1).coerceIn(0, targetMonth.lengthOfMonth() - 1)
-            listState.scrollToItem(index = targetIndex, scrollOffset = 0)
+            listState.scrollToItem(index = resolvePinnedTopIndex(targetMonth), scrollOffset = 0)
         }
     }
 
-    LaunchedEffect(currentMonth) {
-        val targetIndex = if (currentMonth == YearMonth.from(LocalDate.now())) {
-            (LocalDate.now().dayOfMonth - 1).coerceIn(0, currentMonth.lengthOfMonth() - 1)
-        } else {
-            0
-        }
-        listState.scrollToItem(index = targetIndex, scrollOffset = 0)
+    LaunchedEffect(currentMonth, activeShiftDate) {
+        listState.scrollToItem(index = resolvePinnedTopIndex(currentMonth), scrollOffset = 0)
     }
 
     Column(
@@ -1684,12 +1817,13 @@ private fun CalendarTab(
                     val date = currentMonth.atDay(dayNum)
                     val sched = monthSchedules[date.toString()] ?: DaySchedule(date.toString(), "-", "-", "-")
                     val isToday = date == today
+                    val isActiveShiftRow = activeShift != null && date.toString() == activeShift.shiftDate
 
-                    val isLiveMorning = isToday && activeShift?.shiftType == ShiftType.MORNING &&
+                    val isLiveMorning = isActiveShiftRow && activeShift?.shiftType == ShiftType.MORNING &&
                         sched.morningKip.equals(activeShift.kip, ignoreCase = true)
-                    val isLiveAfternoon = isToday && activeShift?.shiftType == ShiftType.AFTERNOON &&
+                    val isLiveAfternoon = isActiveShiftRow && activeShift?.shiftType == ShiftType.AFTERNOON &&
                         sched.afternoonKip.equals(activeShift.kip, ignoreCase = true)
-                    val isLiveNight = isToday && activeShift?.shiftType == ShiftType.NIGHT &&
+                    val isLiveNight = isActiveShiftRow && activeShift?.shiftType == ShiftType.NIGHT &&
                         sched.nightKip.equals(activeShift.kip, ignoreCase = true)
 
                     Box(
@@ -1732,6 +1866,7 @@ private fun CalendarTab(
                                 isLiveActive = isLiveMorning,
                                 liveGlowColor = liveGlowColor,
                                 glowPulse = glowPulse,
+                                meteorProgress = meteorProgress,
                                 modifier = Modifier.weight(1f)
                             )
                             ShiftCellBadge(
@@ -1741,6 +1876,7 @@ private fun CalendarTab(
                                 isLiveActive = isLiveAfternoon,
                                 liveGlowColor = liveGlowColor,
                                 glowPulse = glowPulse,
+                                meteorProgress = meteorProgress,
                                 modifier = Modifier.weight(1f)
                             )
                             ShiftCellBadge(
@@ -1750,6 +1886,7 @@ private fun CalendarTab(
                                 isLiveActive = isLiveNight,
                                 liveGlowColor = liveGlowColor,
                                 glowPulse = glowPulse,
+                                meteorProgress = meteorProgress,
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -1845,6 +1982,7 @@ private fun ShiftCellBadge(
     isLiveActive: Boolean = false,
     liveGlowColor: Color = Color.Transparent,
     glowPulse: Float = 0f,
+    meteorProgress: Float = 0f,
     modifier: Modifier
 ) {
     val p = LocalGlassPalette.current
@@ -1888,6 +2026,14 @@ private fun ShiftCellBadge(
                         isHighlighted -> Modifier.border(1.35.dp, p.highlightYellow.copy(alpha = 0.85f), cellShape)
                         else -> Modifier
                     }
+                )
+                .dualMeteorBorder(
+                    enabled = isLiveActive,
+                    progress = meteorProgress,
+                    beamColor = liveGlowColor,
+                    cornerRadius = 9.dp,
+                    strokeWidth = 1.9.dp,
+                    tailFraction = 0.28f
                 )
                 .padding(vertical = 6.dp),
             contentAlignment = Alignment.Center
