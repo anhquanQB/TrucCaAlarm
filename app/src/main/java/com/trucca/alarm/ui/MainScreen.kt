@@ -1662,10 +1662,7 @@ private fun CalendarTab(
 ) {
     val p = LocalGlassPalette.current
     val today = now.toLocalDate()
-    val activeShiftDateStr: String? = activeShift?.shiftDate
-    val activeShiftDate: LocalDate? = remember(activeShiftDateStr) {
-        parseLocalDateOrNull(activeShiftDateStr)
-    }
+    val activeShiftDate: LocalDate? = activeShift?.shiftDate
     var currentMonth by remember {
         mutableStateOf(activeShiftDate?.let { d -> YearMonth.from(d) } ?: YearMonth.from(today))
     }
