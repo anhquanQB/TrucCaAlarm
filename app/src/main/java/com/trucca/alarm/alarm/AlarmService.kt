@@ -76,9 +76,9 @@ class AlarmService : Service() {
     }
 
     private val preWakeWatchTask = Runnable {
-        if (!sessionActive) return@Runnable
-        if (System.currentTimeMillis() >= endTimeMs) return@Runnable
-        WatchPulseEngine.wakeWatchCompanion(this)
+        if (!sessionActive && countdownTargetEpochMs <= 0L) return@Runnable
+        if (sessionActive && System.currentTimeMillis() >= endTimeMs) return@Runnable
+        WatchPulseEngine.primeHuaweiEarlyWake(this)
     }
 
     // Nhánh 1 (Điện thoại): rung thiết bị và duy trì pop-up
@@ -151,6 +151,7 @@ class AlarmService : Service() {
     private fun completeCountdownSession() {
         handler.removeCallbacks(napTickTask)
         handler.removeCallbacks(napFinishTask)
+        handler.removeCallbacks(preWakeWatchTask)
         countdownTargetEpochMs = 0L
         countdownRemainingMs = 0L
         countdownPaused = false
@@ -214,6 +215,7 @@ class AlarmService : Service() {
                 countdownPaused = true
                 handler.removeCallbacks(napTickTask)
                 handler.removeCallbacks(napFinishTask)
+                handler.removeCallbacks(preWakeWatchTask)
                 updateFgNotif("Tạm dừng đếm ngược")
             }
             ACTION_RESUME_NAP_TIMER -> {
@@ -234,6 +236,7 @@ class AlarmService : Service() {
                 countdownConfiguredLabel = ""
                 handler.removeCallbacks(napTickTask)
                 handler.removeCallbacks(napFinishTask)
+                handler.removeCallbacks(preWakeWatchTask)
                 val repo = ScheduleRepository(this)
                 repo.saveSettings(repo.getSettings().copy(napCountdownEndEpochMs = 0L))
                 if (!sessionActive) {
@@ -244,7 +247,7 @@ class AlarmService : Service() {
             ACTION_WARMUP_WATCH -> {
                 ensureForegroundImmediately("Đồng bộ đồng hồ")
                 handler.postDelayed({
-                    WatchPulseEngine.wakeWatchCompanion(this)
+                    WatchPulseEngine.primeHuaweiEarlyWake(this)
                     if (!sessionActive && countdownRemainingMs <= 0L) {
                         stopForeground(STOP_FOREGROUND_REMOVE)
                         stopSelf()
@@ -269,7 +272,10 @@ class AlarmService : Service() {
     private fun scheduleCountdownTimers(totalMs: Long) {
         handler.removeCallbacks(napTickTask)
         handler.removeCallbacks(napFinishTask)
+        handler.removeCallbacks(preWakeWatchTask)
         val leadDelayMs = (totalMs - WatchPulseEngine.PRE_TRIGGER_LEAD_MS).coerceAtLeast(0L)
+        val earlyWakeDelayMs = (totalMs - WatchPulseEngine.HUAWEI_EARLY_WAKE_LEAD_MS).coerceAtLeast(0L)
+        handler.postDelayed(preWakeWatchTask, earlyWakeDelayMs)
         handler.postDelayed(napTickTask, minOf(1_000L, leadDelayMs).coerceAtLeast(100L))
         handler.postDelayed(napFinishTask, leadDelayMs)
     }
@@ -305,7 +311,7 @@ class AlarmService : Service() {
         )
         acquireWakeLocks()
         updateFgNotif("Đếm ngược $label")
-        handler.postDelayed({ WatchPulseEngine.wakeWatchCompanion(this) }, 300L)
+        handler.postDelayed({ WatchPulseEngine.primeHuaweiEarlyWake(this) }, 300L)
         scheduleCountdownTimers(delayMs)
     }
 
@@ -353,7 +359,7 @@ class AlarmService : Service() {
         }
 
         val snoozeDelayMs = minOf(WatchPulseEngine.SNOOZE_PAUSE_MS, rem)
-        val preWakeDelayMs = (snoozeDelayMs - WatchPulseEngine.WATCH_PREWAKE_LEAD_MS).coerceAtLeast(0L)
+        val preWakeDelayMs = (snoozeDelayMs - WatchPulseEngine.HUAWEI_EARLY_WAKE_LEAD_MS).coerceAtLeast(0L)
 
         updateFgNotif("Tạm ngừng 58 giây")
         handler.postDelayed(expireTask, rem)
@@ -387,7 +393,7 @@ class AlarmService : Service() {
     }
 
     private fun wakeWatchAndReassertPopup() {
-        val launched = WatchPulseEngine.wakeWatchCompanion(this)
+        val launched = WatchPulseEngine.primeHuaweiEarlyWake(this)
         if (launched) {
             handler.removeCallbacks(reassertPopupTask)
             handler.postDelayed(reassertPopupTask, POPUP_REASSERT_DELAY_MS)
