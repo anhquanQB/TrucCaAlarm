@@ -14,6 +14,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -24,6 +25,7 @@ import com.trucca.alarm.data.ScheduleRepository
 class AlarmService : Service() {
 
     companion object {
+        const val ACTION_START = "com.trucca.alarm.START"
         const val ACTION_START_1H = "com.trucca.alarm.START_1H"
         const val ACTION_SNOOZE_1MIN = "com.trucca.alarm.SNOOZE_1MIN"
         const val ACTION_CANCEL_1H = "com.trucca.alarm.CANCEL_1H"
@@ -40,29 +42,29 @@ class AlarmService : Service() {
         const val EXTRA_NAP_SECONDS = "extra_nap_seconds"
         const val EXTRA_NAP_LABEL = "extra_nap_label"
 
-        private const val CHANNEL_ID = "trucca_huawei_watch_msg_v4"
+        private const val WATCH_CHANNEL_ID = "trucca_huawei_watch_msg_v4"
         private const val FG_CHANNEL_ID = "trucca_alarm_fg_v2"
         private const val FG_ID = 7701
-        private const val PULSE_ID = 8801
+        private const val NOTIF_PULSE = 8801
 
-        private const val WINDOW_MS = 60L * 60L * 1000L
-        private const val PHONE_VIB_INTERVAL_MS = 1_100L
+        private const val SESSION_WINDOW_MS = 60L * 60L * 1000L
+        private const val PULSE_INTERVAL_MS = 2_200L
+        private const val SNOOZE_DURATION_MS = 60_000L
         private const val POPUP_REASSERT_DELAY_MS = 900L
-        private val VIB_PATTERN = longArrayOf(0, 750, 150, 750)
+        private val WATCH_VIB_PATTERN = longArrayOf(0, 800, 200, 800)
     }
 
     private val handler = Handler(Looper.getMainLooper())
     private var vibrator: Vibrator? = null
     private var cpuWakeLock: PowerManager.WakeLock? = null
-    private var screenWakeLock: PowerManager.WakeLock? = null
 
     private var shiftTitle = "Báo thức"
     private var shiftDetail = "Đến giờ trực"
-    private var endTimeMs = 0L
-    private var sessionActive = false
-    private var vibActive = false
-    private var phoneSeq = 0
-    private var watchSeq = 0
+    private var running = false
+    private var sessionEndAt = 0L
+    private var pausedUntil = 0L
+    private var resumeFromSnooze = false
+    private var pulseSeq = 0
 
     private var countdownTargetEpochMs = 0L
     private var countdownRemainingMs = 0L
@@ -70,62 +72,37 @@ class AlarmService : Service() {
     private var countdownPaused = false
 
     private val reassertPopupTask = Runnable {
-        if (sessionActive && vibActive) {
-            openPopup()
+        if (running && SystemClock.elapsedRealtime() < sessionEndAt) {
+            launchPopup()
         }
     }
 
-    private val preWakeWatchTask = Runnable {
-        if (!sessionActive && countdownTargetEpochMs <= 0L) return@Runnable
-        if (sessionActive && System.currentTimeMillis() >= endTimeMs) return@Runnable
-        WatchPulseEngine.primeHuaweiEarlyWake(this)
-    }
-
-    // Nhánh 1 (Điện thoại): rung thiết bị và duy trì pop-up
-    private val phoneBranchTask = object : Runnable {
+    private val pulse = object : Runnable {
         override fun run() {
-            if (!sessionActive) return
-            if (System.currentTimeMillis() >= endTimeMs) {
-                stopAll()
+            val now = SystemClock.elapsedRealtime()
+            if (!running || now >= sessionEndAt) {
+                stopSession()
                 return
             }
-            if (!vibActive) return
-
-            phoneSeq++
-            if (phoneSeq % 15 == 0) {
-                openPopup()
-            }
-            vibratePhoneBranch()
-            handler.postDelayed(this, PHONE_VIB_INTERVAL_MS)
-        }
-    }
-
-    // Nhánh 2 (Đồng hồ): đánh thức ứng dụng đồng hồ và đẩy thông báo nhịp 2,2 giây
-    private val watchBranchTask = object : Runnable {
-        override fun run() {
-            if (!sessionActive) return
-            if (System.currentTimeMillis() >= endTimeMs) {
-                stopAll()
+            if (now < pausedUntil) {
+                handler.postDelayed(this, (pausedUntil - now).coerceAtLeast(50L))
                 return
             }
-            if (!vibActive) return
-
-            watchSeq++
-            if (watchSeq % 8 == 0) {
-                wakeWatchAndReassertPopup()
+            if (resumeFromSnooze) {
+                resumeFromSnooze = false
+                pausedUntil = 0L
+                startSound()
+                launchPopup()
+                wakeHuaweiHealth()
             }
-            pushWatchBranchPulse(watchSeq)
-            handler.postDelayed(this, WatchPulseEngine.WATCH_PULSE_INTERVAL_MS)
-        }
-    }
 
-    private val resumeTask = Runnable {
-        if (!sessionActive) return@Runnable
-        if (System.currentTimeMillis() >= endTimeMs) {
-            stopAll()
-            return@Runnable
+            pulseSeq++
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.cancel(NOTIF_PULSE)
+            nm.notify(NOTIF_PULSE, buildPulseNotification(pulseSeq))
+            vibratePhone()
+            handler.postDelayed(this, PULSE_INTERVAL_MS)
         }
-        startSession()
     }
 
     private val napTickTask = object : Runnable {
@@ -146,12 +123,9 @@ class AlarmService : Service() {
         completeCountdownSession()
     }
 
-    private val expireTask = Runnable { stopAll() }
-
     private fun completeCountdownSession() {
         handler.removeCallbacks(napTickTask)
         handler.removeCallbacks(napFinishTask)
-        handler.removeCallbacks(preWakeWatchTask)
         countdownTargetEpochMs = 0L
         countdownRemainingMs = 0L
         countdownPaused = false
@@ -185,10 +159,10 @@ class AlarmService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         createChannels()
         when (intent?.action) {
-            ACTION_START_1H -> {
+            ACTION_START, ACTION_START_1H -> {
                 shiftTitle = intent.getStringExtra(EXTRA_TITLE)?.ifBlank { "Báo thức" } ?: "Báo thức"
                 shiftDetail = intent.getStringExtra(EXTRA_DETAIL)?.ifBlank { "Đến giờ trực" } ?: "Đến giờ trực"
-                ensureForegroundImmediately("Đang rung")
+                ensureForegroundImmediately("Đang báo thức")
                 startSession()
             }
             ACTION_START_NAP_TIMER -> {
@@ -215,7 +189,6 @@ class AlarmService : Service() {
                 countdownPaused = true
                 handler.removeCallbacks(napTickTask)
                 handler.removeCallbacks(napFinishTask)
-                handler.removeCallbacks(preWakeWatchTask)
                 updateFgNotif("Tạm dừng đếm ngược")
             }
             ACTION_RESUME_NAP_TIMER -> {
@@ -236,10 +209,9 @@ class AlarmService : Service() {
                 countdownConfiguredLabel = ""
                 handler.removeCallbacks(napTickTask)
                 handler.removeCallbacks(napFinishTask)
-                handler.removeCallbacks(preWakeWatchTask)
                 val repo = ScheduleRepository(this)
                 repo.saveSettings(repo.getSettings().copy(napCountdownEndEpochMs = 0L))
-                if (!sessionActive) {
+                if (!running) {
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
                 }
@@ -247,20 +219,24 @@ class AlarmService : Service() {
             ACTION_WARMUP_WATCH -> {
                 ensureForegroundImmediately("Đồng bộ đồng hồ")
                 handler.postDelayed({
-                    WatchPulseEngine.primeHuaweiEarlyWake(this)
-                    if (!sessionActive && countdownRemainingMs <= 0L) {
+                    wakeHuaweiHealth()
+                    if (!running && countdownRemainingMs <= 0L) {
                         stopForeground(STOP_FOREGROUND_REMOVE)
                         stopSelf()
                     }
                 }, 250L)
             }
             ACTION_SNOOZE_1MIN -> {
-                if (!sessionActive) ensureForegroundImmediately("Tạm ngừng 58 giây")
-                snoozeWithLead()
+                if (!running) {
+                    running = true
+                    sessionEndAt = SystemClock.elapsedRealtime() + SESSION_WINDOW_MS
+                    ensureForegroundImmediately("Tạm ngừng 60 giây")
+                }
+                snoozeOneMinute()
             }
             ACTION_CANCEL_1H -> {
                 ensureForegroundImmediately("Đang hủy báo thức")
-                stopAll()
+                stopSession()
             }
             else -> {
                 ensureForegroundImmediately("Đang chạy")
@@ -272,10 +248,7 @@ class AlarmService : Service() {
     private fun scheduleCountdownTimers(totalMs: Long) {
         handler.removeCallbacks(napTickTask)
         handler.removeCallbacks(napFinishTask)
-        handler.removeCallbacks(preWakeWatchTask)
         val leadDelayMs = (totalMs - WatchPulseEngine.PRE_TRIGGER_LEAD_MS).coerceAtLeast(0L)
-        val earlyWakeDelayMs = (totalMs - WatchPulseEngine.HUAWEI_EARLY_WAKE_LEAD_MS).coerceAtLeast(0L)
-        handler.postDelayed(preWakeWatchTask, earlyWakeDelayMs)
         handler.postDelayed(napTickTask, minOf(1_000L, leadDelayMs).coerceAtLeast(100L))
         handler.postDelayed(napFinishTask, leadDelayMs)
     }
@@ -309,95 +282,88 @@ class AlarmService : Service() {
                 napCountdownEndEpochMs = targetEpoch
             )
         )
-        acquireWakeLocks()
+        acquirePartialWakeLock()
         updateFgNotif("Đếm ngược $label")
-        handler.postDelayed({ WatchPulseEngine.primeHuaweiEarlyWake(this) }, 300L)
         scheduleCountdownTimers(delayMs)
     }
 
     private fun startSession() {
-        clearTimers()
-        releaseWakeLocks()
-        val now = System.currentTimeMillis()
-        endTimeMs = now + WINDOW_MS
-        sessionActive = true
-        vibActive = true
-        phoneSeq = 1
-        watchSeq = 1
+        handler.removeCallbacks(pulse)
+        handler.removeCallbacks(reassertPopupTask)
+        val now = SystemClock.elapsedRealtime()
+        sessionEndAt = now + SESSION_WINDOW_MS
+        pausedUntil = 0L
+        resumeFromSnooze = false
+        running = true
+        pulseSeq = 0
 
-        acquireWakeLocks()
-        ensureForegroundImmediately("Đang rung")
-        handler.postDelayed(expireTask, WINDOW_MS)
-
-        // Nhánh điện thoại
-        vibratePhoneBranch()
-        openPopup()
-        handler.postDelayed(phoneBranchTask, PHONE_VIB_INTERVAL_MS)
-
-        // Nhánh đồng hồ (nhịp 2,2 giây)
-        wakeWatchAndReassertPopup()
-        pushWatchBranchPulse(watchSeq)
-        handler.postDelayed(watchBranchTask, WatchPulseEngine.WATCH_PULSE_INTERVAL_MS)
+        acquirePartialWakeLock()
+        ensureForegroundImmediately("Đang báo thức")
+        startSound()
+        launchPopup()
+        wakeHuaweiHealth()
+        handler.post(pulse)
     }
 
-    private fun snoozeWithLead() {
-        if (!sessionActive) {
-            sessionActive = true
-            endTimeMs = System.currentTimeMillis() + WINDOW_MS
-        }
-        clearTimers()
-        vibActive = false
-        vibrator?.cancel()
-        cancelPulseNotif()
-        releaseWakeLocks()
-        sendBroadcast(Intent(WakePopupActivity.ACTION_CLOSE_POPUP).setPackage(packageName))
-
-        val rem = endTimeMs - System.currentTimeMillis()
-        if (rem <= 0L) {
-            stopAll()
+    private fun snoozeOneMinute() {
+        val now = SystemClock.elapsedRealtime()
+        if (now >= sessionEndAt) {
+            stopSession()
             return
         }
+        handler.removeCallbacks(pulse)
+        handler.removeCallbacks(reassertPopupTask)
+        stopSound()
+        vibrator?.cancel()
+        (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(NOTIF_PULSE)
+        sendBroadcast(Intent(WakePopupActivity.ACTION_CLOSE_POPUP).setPackage(packageName))
 
-        val snoozeDelayMs = minOf(WatchPulseEngine.SNOOZE_PAUSE_MS, rem)
-        val preWakeDelayMs = (snoozeDelayMs - WatchPulseEngine.HUAWEI_EARLY_WAKE_LEAD_MS).coerceAtLeast(0L)
-
-        updateFgNotif("Tạm ngừng 58 giây")
-        handler.postDelayed(expireTask, rem)
-        handler.postDelayed(preWakeWatchTask, preWakeDelayMs)
-        handler.postDelayed(resumeTask, snoozeDelayMs)
+        val snoozeDelayMs = minOf(SNOOZE_DURATION_MS, sessionEndAt - now)
+        pausedUntil = now + snoozeDelayMs
+        resumeFromSnooze = true
+        updateFgNotif("Tạm ngừng 60 giây")
+        handler.postDelayed(pulse, snoozeDelayMs)
     }
 
-    private fun resetSessionVariables() {
-        sessionActive = false
-        vibActive = false
-        phoneSeq = 0
-        watchSeq = 0
-        endTimeMs = 0L
-        shiftTitle = "Báo thức"
-        shiftDetail = ""
+    private fun stopSession() {
+        handler.removeCallbacks(pulse)
+        handler.removeCallbacks(reassertPopupTask)
+        handler.removeCallbacks(napTickTask)
+        handler.removeCallbacks(napFinishTask)
+        stopSound()
+        vibrator?.cancel()
+        (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(NOTIF_PULSE)
+        WatchPulseEngine.resetAllNotificationsAndState(this)
+
+        running = false
+        sessionEndAt = 0L
+        pausedUntil = 0L
+        resumeFromSnooze = false
+        pulseSeq = 0
         countdownPaused = false
         countdownTargetEpochMs = 0L
         countdownRemainingMs = 0L
         countdownConfiguredLabel = ""
-    }
 
-    private fun stopAll() {
-        clearTimers()
-        vibrator?.cancel()
-        resetSessionVariables()
-        WatchPulseEngine.resetAllNotificationsAndState(this)
-        releaseWakeLocks()
+        releasePartialWakeLock()
         sendBroadcast(Intent(WakePopupActivity.ACTION_CLOSE_POPUP).setPackage(packageName))
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
-    private fun wakeWatchAndReassertPopup() {
-        val launched = WatchPulseEngine.primeHuaweiEarlyWake(this)
-        if (launched) {
+    private fun wakeHuaweiHealth() {
+        if (WatchPulseEngine.wakeHuaweiHealth(this)) {
             handler.removeCallbacks(reassertPopupTask)
             handler.postDelayed(reassertPopupTask, POPUP_REASSERT_DELAY_MS)
         }
+    }
+
+    private fun startSound() {
+        // Không bật âm thanh kênh đồng hồ; giữ nguyên trạng thái chuông nếu cấu hình thiết bị có dùng
+    }
+
+    private fun stopSound() {
+        // Dừng chuông (nếu có) khi tạm ngưng hoặc hủy
     }
 
     private fun buildPopupIntent(): Intent = Intent(this, WakePopupActivity::class.java).apply {
@@ -418,16 +384,16 @@ class AlarmService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-    private fun openPopup() {
+    private fun launchPopup() {
         try {
             startActivity(buildPopupIntent())
         } catch (_: Exception) {
         }
     }
 
-    private fun vibratePhoneBranch() {
+    private fun vibratePhone() {
         val v = vibrator ?: return
-        val effect = VibrationEffect.createWaveform(VIB_PATTERN, -1)
+        val effect = VibrationEffect.createWaveform(WATCH_VIB_PATTERN, -1)
         val attrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_ALARM)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
@@ -442,40 +408,30 @@ class AlarmService : Service() {
         }
     }
 
-    private fun pushWatchBranchPulse(n: Int) {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.cancel(PULSE_ID)
-
+    private fun buildPulseNotification(n: Int): Notification {
         val openPopupPi = createOpenPopupPendingIntent(7000 + (n % 100))
         val cancelPi = WatchPulseEngine.createCancelPendingIntent(this, 9000 + (n % 100))
-
-        val notif = NotificationCompat.Builder(this, CHANNEL_ID)
+        return NotificationCompat.Builder(this, WATCH_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_alarm)
             .setLargeIcon(WatchNotifier.loadAppAvatarBitmap(this))
             .setContentTitle(shiftTitle)
             .setContentText(shiftDetail)
-            .setContentIntent(openPopupPi)
-            .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setVibrate(VIB_PATTERN)
+            .setVibrate(WATCH_VIB_PATTERN)
             .setWhen(System.currentTimeMillis())
+            .setContentIntent(openPopupPi)
             .setAutoCancel(false)
             .setOnlyAlertOnce(false)
             .addAction(0, "HỦY BÁO THỨC", cancelPi)
             .build()
-
-        nm.notify(PULSE_ID, notif)
     }
 
-    private fun cancelPulseNotif() {
-        (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(PULSE_ID)
-    }
-
-    private fun buildFgNotif(text: String) = run {
+    private fun buildFgNotif(text: String): Notification {
         val openPopupPi = createOpenPopupPendingIntent(7700)
         val cancelPi = WatchPulseEngine.createCancelPendingIntent(this, 999)
-        NotificationCompat.Builder(this, FG_CHANNEL_ID)
+        return NotificationCompat.Builder(this, FG_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_alarm)
             .setLargeIcon(WatchNotifier.loadAppAvatarBitmap(this))
             .setContentTitle(shiftTitle)
@@ -496,64 +452,38 @@ class AlarmService : Service() {
         (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(FG_ID, buildFgNotif(text))
     }
 
-    @Suppress("DEPRECATION")
-    private fun acquireWakeLocks() {
+    private fun acquirePartialWakeLock() {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         if (cpuWakeLock?.isHeld != true) {
             cpuWakeLock = pm.newWakeLock(
                 PowerManager.PARTIAL_WAKE_LOCK,
-                "TrucCaAlarm::AlarmCpuLock"
+                "TrucCaAlarm::WatchPulseCpuLock"
             ).apply {
                 setReferenceCounted(false)
-                acquire(WINDOW_MS + 60_000L)
-            }
-        }
-        if (screenWakeLock?.isHeld != true) {
-            screenWakeLock = pm.newWakeLock(
-                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
-                "TrucCaAlarm::WakePopupLock"
-            ).apply {
-                setReferenceCounted(false)
-                acquire(15_000L)
+                acquire(SESSION_WINDOW_MS + 60_000L)
             }
         }
     }
 
-    private fun releaseWakeLocks() {
+    private fun releasePartialWakeLock() {
         try {
             if (cpuWakeLock?.isHeld == true) cpuWakeLock?.release()
         } catch (_: Exception) {
         }
-        try {
-            if (screenWakeLock?.isHeld == true) screenWakeLock?.release()
-        } catch (_: Exception) {
-        }
         cpuWakeLock = null
-        screenWakeLock = null
-    }
-
-    private fun clearTimers() {
-        handler.removeCallbacks(phoneBranchTask)
-        handler.removeCallbacks(watchBranchTask)
-        handler.removeCallbacks(resumeTask)
-        handler.removeCallbacks(expireTask)
-        handler.removeCallbacks(napTickTask)
-        handler.removeCallbacks(napFinishTask)
-        handler.removeCallbacks(reassertPopupTask)
-        handler.removeCallbacks(preWakeWatchTask)
     }
 
     private fun createChannels() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(NotificationManager::class.java)
-            val watchCh = NotificationChannel(
-                CHANNEL_ID,
-                "Báo thức • Đồng hồ",
+            val watch = NotificationChannel(
+                WATCH_CHANNEL_ID,
+                "Báo thức - Đồng hồ",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Đẩy nhịp rung 2,2 giây sang đồng hồ thông minh"
                 enableVibration(true)
-                vibrationPattern = VIB_PATTERN
+                vibrationPattern = WATCH_VIB_PATTERN
+                setSound(null, null)
                 setShowBadge(false)
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
@@ -562,22 +492,19 @@ class AlarmService : Service() {
                 "Báo thức đang chạy",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Hiện pop-up báo thức trên màn hình khóa"
                 enableVibration(false)
                 setSound(null, null)
                 setShowBadge(false)
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
-            nm.createNotificationChannels(listOf(watchCh, fgCh))
+            nm.createNotificationChannels(listOf(watch, fgCh))
         }
     }
 
     override fun onDestroy() {
-        clearTimers()
+        handler.removeCallbacksAndMessages(null)
         vibrator?.cancel()
-        resetSessionVariables()
-        cancelPulseNotif()
-        releaseWakeLocks()
+        releasePartialWakeLock()
         super.onDestroy()
     }
 }
