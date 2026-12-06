@@ -9,57 +9,45 @@ import androidx.core.content.ContextCompat
 import com.trucca.alarm.data.ScheduleRepository
 
 /**
- * Module báo thức dùng chung (WatchPulseEngine):
- * - Gom cơ chế kích hoạt sớm ứng dụng đồng hồ (6 giây trước khi báo thức tác động),
- *   mồi đồng hồ, reset thông báo sạch và điều phối hai nhánh điện thoại (1,1s) / đồng hồ (2,2s).
- * - Hỗ trợ mốc đệm 2 giây trước giờ nổ / trước khi hết 60 giây tạm ngưng (tạm ngưng 58 giây + 2 giây xử lý).
+ * Ngõ ra điều phối báo thức thống nhất (WatchPulseEngine):
+ * - Mọi loại báo thức (theo ca, nhập giờ, đếm ngược, nút thử) đi qua WatchPulseEngine.fire(...)
+ *   -> startForegroundService(AlarmService, ACTION_START).
+ * - Đánh thức com.huawei.health để tránh MIUI đưa ứng dụng đồng hồ vào ngủ.
  */
 object WatchPulseEngine {
 
     const val PRE_TRIGGER_LEAD_MS = 2_000L
-    const val SNOOZE_PAUSE_MS = 58_000L
-    const val SNOOZE_LEAD_TO_60S_MS = 2_000L
-    const val HUAWEI_EARLY_WAKE_LEAD_MS = 6_000L
+    const val SNOOZE_PAUSE_MS = 60_000L
     const val WATCH_PULSE_INTERVAL_MS = 2_200L
+    const val POPUP_REASSERT_DELAY_MS = 900L
+    const val HUAWEI_HEALTH_PACKAGE = "com.huawei.health"
 
-    private val WATCH_COMPANION_PACKAGES = listOf(
-        "com.huawei.health",
-        "com.garmin.android.apps.connectmobile",
-        "com.mi.health",
-        "com.huami.watch.hmwatchmanager",
-        "com.samsung.android.app.watchmanager"
-    )
-
-    fun wakeWatchCompanion(context: Context): Boolean {
-        val pm = context.packageManager
-        for (pkg in WATCH_COMPANION_PACKAGES) {
-            try {
-                pm.getPackageInfo(pkg, 0)
-                val launchIntent = pm.getLaunchIntentForPackage(pkg)?.apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                if (launchIntent != null) {
-                    context.startActivity(launchIntent)
-                    return true
-                }
-            } catch (_: PackageManager.NameNotFoundException) {
-            } catch (_: Exception) {
-            }
+    fun fire(context: Context, title: String, text: String) {
+        val intent = Intent(context, AlarmService::class.java).apply {
+            action = AlarmService.ACTION_START
+            putExtra(AlarmService.EXTRA_TITLE, title.ifBlank { "Báo thức" })
+            putExtra(AlarmService.EXTRA_DETAIL, text.ifBlank { "Đến giờ trực" })
         }
-        return false
-    }
-
-    fun primeHuaweiEarlyWake(context: Context): Boolean {
-        return wakeWatchCompanion(context)
+        startServiceSafely(context, intent)
     }
 
     fun triggerFreshAlarm(context: Context, title: String, detail: String) {
-        val intent = Intent(context, AlarmService::class.java).apply {
-            action = AlarmService.ACTION_START_1H
-            putExtra(AlarmService.EXTRA_TITLE, title)
-            putExtra(AlarmService.EXTRA_DETAIL, detail)
+        fire(context, title, detail)
+    }
+
+    fun wakeHuaweiHealth(context: Context): Boolean {
+        return try {
+            val pm = context.packageManager
+            pm.getPackageInfo(HUAWEI_HEALTH_PACKAGE, 0)
+            val li = pm.getLaunchIntentForPackage(HUAWEI_HEALTH_PACKAGE) ?: return false
+            li.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(li)
+            true
+        } catch (_: PackageManager.NameNotFoundException) {
+            false
+        } catch (_: Exception) {
+            false
         }
-        startServiceSafely(context, intent)
     }
 
     fun startCountdown(context: Context, totalSeconds: Long, durationLabel: String) {
