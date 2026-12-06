@@ -151,6 +151,16 @@ private val VI_UPPER_CHARS = setOf(
     'Ý', 'Ỳ', 'Ỷ', 'Ỹ', 'Ỵ'
 )
 
+private fun parseLocalDateOrNull(raw: String?): LocalDate? {
+    val clean = raw?.trim().orEmpty()
+    if (clean.isEmpty()) return null
+    return try {
+        LocalDate.parse(clean)
+    } catch (_: Exception) {
+        null
+    }
+}
+
 @Composable
 private fun rememberLiveShiftGlowAlpha(): Float {
     val transition = rememberInfiniteTransition(label = "live_shift_glow")
@@ -350,12 +360,8 @@ private fun formatNamesNewlineAfterComma(raw: String): String {
 
 private fun sortCustomAlarmsChronologically(items: List<CustomAlarmItem>): List<CustomAlarmItem> {
     return items.sortedWith { a, b ->
-        val dateA = a.targetDate?.let {
-            try { LocalDate.parse(it) } catch (_: Exception) { null }
-        } ?: LocalDate.MAX
-        val dateB = b.targetDate?.let {
-            try { LocalDate.parse(it) } catch (_: Exception) { null }
-        } ?: LocalDate.MAX
+        val dateA = parseLocalDateOrNull(a.targetDate) ?: LocalDate.MAX
+        val dateB = parseLocalDateOrNull(b.targetDate) ?: LocalDate.MAX
         val cmpDate = dateA.compareTo(dateB)
         if (cmpDate != 0) return@sortedWith cmpDate
         val cmpHour = a.hour.compareTo(b.hour)
@@ -424,9 +430,7 @@ private fun resolveNearestUpcomingAlarm(
 
     val today = now.toLocalDate()
     settings.customAlarms.filter { it.enabled }.forEach { item ->
-        val parsedDate = item.targetDate?.let {
-            try { LocalDate.parse(it) } catch (_: Exception) { null }
-        }
+        val parsedDate = parseLocalDateOrNull(item.targetDate)
         val candidateDt: LocalDateTime? = if (parsedDate != null) {
             val dt = LocalDateTime.of(parsedDate, LocalTime.of(item.hour, item.minute))
             if (dt.isAfter(now)) dt else null
@@ -1658,14 +1662,12 @@ private fun CalendarTab(
 ) {
     val p = LocalGlassPalette.current
     val today = now.toLocalDate()
-    val activeShiftDateStr = activeShift?.shiftDate
-    val activeShiftDate = remember(activeShiftDateStr) {
-        activeShiftDateStr?.let { rawDate ->
-            try { LocalDate.parse(rawDate) } catch (_: Exception) { null }
-        }
+    val activeShiftDateStr: String? = activeShift?.shiftDate
+    val activeShiftDate: LocalDate? = remember(activeShiftDateStr) {
+        parseLocalDateOrNull(activeShiftDateStr)
     }
     var currentMonth by remember {
-        mutableStateOf(activeShiftDate?.let { YearMonth.from(it) } ?: YearMonth.from(today))
+        mutableStateOf(activeShiftDate?.let { d -> YearMonth.from(d) } ?: YearMonth.from(today))
     }
     val monthKip = remember(currentMonth, settings) {
         settings.effectiveKipForMonth(currentMonth)
@@ -1698,17 +1700,20 @@ private fun CalendarTab(
     var showMonthYearPicker by remember { mutableStateOf(false) }
 
     fun resolvePinnedTopIndex(month: YearMonth): Int {
-        val anchorDate = when {
-            activeShiftDate != null && YearMonth.from(activeShiftDate) == month -> activeShiftDate
-            month == YearMonth.from(today) -> today
-            else -> month.atDay(1)
+        val pinnedDate = activeShiftDate
+        val anchorDate: LocalDate = if (pinnedDate != null && YearMonth.from(pinnedDate) == month) {
+            pinnedDate
+        } else if (month == YearMonth.from(today)) {
+            today
+        } else {
+            month.atDay(1)
         }
         return (anchorDate.dayOfMonth - 1).coerceIn(0, month.lengthOfMonth() - 1)
     }
 
     LaunchedEffect(isSelectedTab, activeShiftDate) {
         if (isSelectedTab) {
-            val targetMonth = activeShiftDate?.let { YearMonth.from(it) } ?: YearMonth.from(LocalDate.now())
+            val targetMonth = activeShiftDate?.let { d -> YearMonth.from(d) } ?: YearMonth.from(LocalDate.now())
             if (currentMonth != targetMonth) {
                 currentMonth = targetMonth
             }
@@ -1815,7 +1820,7 @@ private fun CalendarTab(
                     val dateStr = date.toString()
                     val sched = monthSchedules[dateStr] ?: DaySchedule(dateStr, "-", "-", "-")
                     val isToday = date == today
-                    val isActiveShiftRow = activeShift != null && dateStr == activeShift.shiftDate
+                    val isActiveShiftRow = activeShiftDate != null && date == activeShiftDate
 
                     val isLiveMorning = isActiveShiftRow && activeShift?.shiftType == ShiftType.MORNING &&
                         sched.morningKip.equals(activeShift.kip, ignoreCase = true)
@@ -1909,7 +1914,7 @@ private fun CalendarTab(
     }
 
     editingDay?.let { day ->
-        val dayDate = try { LocalDate.parse(day.date) } catch (_: Exception) { currentMonth.atDay(1) }
+        val dayDate = parseLocalDateOrNull(day.date) ?: currentMonth.atDay(1)
         val dayYm = YearMonth.from(dayDate)
         val otherRolesForDayMonth = settings.monthlyOtherRolesByKip[settings.monthKey(dayYm)].orEmpty()
         val daySettings = settings.copy(kipMembers = monthMembersMap, selectedKip = monthKip)
@@ -2710,7 +2715,7 @@ private fun ShiftSwapDialog(
                         ) {
                             Text(headerTag, color = p.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             sug.steps.forEach { st ->
-                                val dShort = try { LocalDate.parse(st.dateStr).format(dateFmt) } catch (_: Exception) { st.dateStr }
+                                val dShort = parseLocalDateOrNull(st.dateStr)?.format(dateFmt) ?: st.dateStr
                                 Text(
                                     text = "• ${st.shiftType.shortName} $dShort: Kíp ${st.fromKip} → Kíp ${st.toKip}",
                                     color = p.softWhite,
@@ -3800,9 +3805,7 @@ private fun SettingsTab(
                     }
 
                     customAlarms.forEach { item ->
-                        val parsedDate = item.targetDate?.let {
-                            try { LocalDate.parse(it) } catch (_: Exception) { null }
-                        }
+                        val parsedDate = parseLocalDateOrNull(item.targetDate)
                         val topDateTimeText = if (parsedDate != null) {
                             "%02d:%02d • ${parsedDate.format(dateShortFmt)}".format(item.hour, item.minute)
                         } else {
@@ -3896,9 +3899,7 @@ private fun SettingsTab(
     }
 
     editingFreeAlarm?.let { target ->
-        val initialDate = target.targetDate?.let {
-            try { LocalDate.parse(it) } catch (_: Exception) { LocalDate.now() }
-        } ?: LocalDate.now()
+        val initialDate = parseLocalDateOrNull(target.targetDate) ?: LocalDate.now()
         val creatingDraft = isCreatingNewFreeAlarm
 
         var dayInput by remember(target.id) { mutableStateOf(initialDate.dayOfMonth.toString().padStart(2, '0')) }
