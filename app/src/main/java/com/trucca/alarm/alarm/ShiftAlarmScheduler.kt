@@ -22,8 +22,9 @@ object ShiftAlarmScheduler {
     private const val BASE_REQUEST_CODE = 5000
     private const val TEST_REQUEST_CODE = 9999
 
+    @Suppress("UNUSED_PARAMETER")
     fun warmUpWatchService(context: Context) {
-        WatchPulseEngine.warmUpWatch(context)
+        // Không đánh thức sớm khi mở app/lưu cài đặt; chỉ kích hoạt khi báo thức nổ
     }
 
     fun startNapCountdownSeconds(context: Context, totalSeconds: Long, durationLabel: String) {
