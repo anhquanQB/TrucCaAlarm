@@ -48,9 +48,8 @@ class AlarmService : Service() {
         private const val NOTIF_PULSE = 8801
 
         private const val SESSION_WINDOW_MS = 60L * 60L * 1000L
-        private const val PULSE_INTERVAL_MS = 2_200L
+        private const val PULSE_INTERVAL_MS = 1_300L
         private const val SNOOZE_DURATION_MS = 60_000L
-        private const val POPUP_REASSERT_DELAY_MS = 900L
         private val WATCH_VIB_PATTERN = longArrayOf(0, 800, 200, 800)
     }
 
@@ -71,12 +70,6 @@ class AlarmService : Service() {
     private var countdownConfiguredLabel = ""
     private var countdownPaused = false
 
-    private val reassertPopupTask = Runnable {
-        if (running && SystemClock.elapsedRealtime() < sessionEndAt) {
-            launchPopup()
-        }
-    }
-
     private val pulse = object : Runnable {
         override fun run() {
             val now = SystemClock.elapsedRealtime()
@@ -93,7 +86,6 @@ class AlarmService : Service() {
                 pausedUntil = 0L
                 startSound()
                 launchPopup()
-                wakeHuaweiHealth()
             }
 
             pulseSeq++
@@ -217,14 +209,10 @@ class AlarmService : Service() {
                 }
             }
             ACTION_WARMUP_WATCH -> {
-                ensureForegroundImmediately("Đồng bộ đồng hồ")
-                handler.postDelayed({
-                    wakeHuaweiHealth()
-                    if (!running && countdownRemainingMs <= 0L) {
-                        stopForeground(STOP_FOREGROUND_REMOVE)
-                        stopSelf()
-                    }
-                }, 250L)
+                if (!running && countdownRemainingMs <= 0L) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
             }
             ACTION_SNOOZE_1MIN -> {
                 if (!running) {
@@ -289,7 +277,6 @@ class AlarmService : Service() {
 
     private fun startSession() {
         handler.removeCallbacks(pulse)
-        handler.removeCallbacks(reassertPopupTask)
         val now = SystemClock.elapsedRealtime()
         sessionEndAt = now + SESSION_WINDOW_MS
         pausedUntil = 0L
@@ -301,7 +288,6 @@ class AlarmService : Service() {
         ensureForegroundImmediately("Đang báo thức")
         startSound()
         launchPopup()
-        wakeHuaweiHealth()
         handler.post(pulse)
     }
 
@@ -312,7 +298,6 @@ class AlarmService : Service() {
             return
         }
         handler.removeCallbacks(pulse)
-        handler.removeCallbacks(reassertPopupTask)
         stopSound()
         vibrator?.cancel()
         (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(NOTIF_PULSE)
@@ -327,7 +312,6 @@ class AlarmService : Service() {
 
     private fun stopSession() {
         handler.removeCallbacks(pulse)
-        handler.removeCallbacks(reassertPopupTask)
         handler.removeCallbacks(napTickTask)
         handler.removeCallbacks(napFinishTask)
         stopSound()
@@ -349,13 +333,6 @@ class AlarmService : Service() {
         sendBroadcast(Intent(WakePopupActivity.ACTION_CLOSE_POPUP).setPackage(packageName))
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
-    }
-
-    private fun wakeHuaweiHealth() {
-        if (WatchPulseEngine.wakeHuaweiHealth(this)) {
-            handler.removeCallbacks(reassertPopupTask)
-            handler.postDelayed(reassertPopupTask, POPUP_REASSERT_DELAY_MS)
-        }
     }
 
     private fun startSound() {
