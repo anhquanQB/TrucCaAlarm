@@ -4,7 +4,6 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import com.trucca.alarm.data.ScheduleRepository
 
@@ -12,13 +11,13 @@ import com.trucca.alarm.data.ScheduleRepository
  * Ngõ ra điều phối báo thức thống nhất (WatchPulseEngine):
  * - Mọi loại báo thức (theo ca, nhập giờ, đếm ngược, nút thử) đi qua WatchPulseEngine.fire(...)
  *   -> startForegroundService(AlarmService, ACTION_START).
- * - Đánh thức com.huawei.health để tránh MIUI đưa ứng dụng đồng hồ vào ngủ.
+ * - Không gọi startActivity mở giao diện com.huawei.health để tránh đè lên app báo thức.
  */
 object WatchPulseEngine {
 
     const val PRE_TRIGGER_LEAD_MS = 2_000L
     const val SNOOZE_PAUSE_MS = 60_000L
-    const val WATCH_PULSE_INTERVAL_MS = 2_200L
+    const val WATCH_PULSE_INTERVAL_MS = 1_300L
     const val POPUP_REASSERT_DELAY_MS = 900L
     const val HUAWEI_HEALTH_PACKAGE = "com.huawei.health"
 
@@ -35,19 +34,10 @@ object WatchPulseEngine {
         fire(context, title, detail)
     }
 
+    @Suppress("UNUSED_PARAMETER")
     fun wakeHuaweiHealth(context: Context): Boolean {
-        return try {
-            val pm = context.packageManager
-            pm.getPackageInfo(HUAWEI_HEALTH_PACKAGE, 0)
-            val li = pm.getLaunchIntentForPackage(HUAWEI_HEALTH_PACKAGE) ?: return false
-            li.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(li)
-            true
-        } catch (_: PackageManager.NameNotFoundException) {
-            false
-        } catch (_: Exception) {
-            false
-        }
+        // Không mở Activity của Huawei Health để tránh chèn ngang / đè lên màn hình báo thức.
+        return false
     }
 
     fun startCountdown(context: Context, totalSeconds: Long, durationLabel: String) {
@@ -115,11 +105,9 @@ object WatchPulseEngine {
         }
     }
 
+    @Suppress("UNUSED_PARAMETER")
     fun warmUpWatch(context: Context) {
-        val intent = Intent(context, AlarmService::class.java).apply {
-            action = AlarmService.ACTION_WARMUP_WATCH
-        }
-        startServiceSafely(context, intent)
+        // Bỏ đánh thức sớm khi mở app/đồng bộ để tránh kéo Huawei Health lên màn hình.
     }
 
     fun createCancelPendingIntent(context: Context, requestCode: Int, extraNotifId: Int = -1): PendingIntent {
