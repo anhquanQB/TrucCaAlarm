@@ -35,7 +35,9 @@ import com.trucca.alarm.model.DaySchedule
 import com.trucca.alarm.model.GlassThemeId
 import com.trucca.alarm.model.RolePersonnelEntry
 import com.trucca.alarm.parser.OfficeScheduleParser
+import com.trucca.alarm.ui.ImportConfirmDialog
 import com.trucca.alarm.ui.MainScreen
+import com.trucca.alarm.ui.PendingImportDraft
 import com.trucca.alarm.ui.theme.TrucCaTheme
 import com.trucca.alarm.widget.ShiftWidgetProvider
 import kotlinx.coroutines.Dispatchers
@@ -49,6 +51,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var repo: ScheduleRepository
     private var appSettings by mutableStateOf(AppSettings())
     private var statusMessage by mutableStateOf<String?>(null)
+    private var pendingImportDraft by mutableStateOf<PendingImportDraft?>(null)
     private var pendingYear = 2026
     private var pendingMonth = 12
 
@@ -72,7 +75,6 @@ class MainActivity : ComponentActivity() {
 
         requestNeededPermissions()
         WatchNotifier.ensureChannel(this)
-        ShiftAlarmScheduler.warmUpWatchService(this)
         ShiftAlarmScheduler.rescheduleAll(this)
         ShiftWidgetProvider.updateAllWidgets(this)
 
@@ -118,7 +120,6 @@ class MainActivity : ComponentActivity() {
                         val persisted = repo.getSettings()
                         appSettings = persisted
                         if (!onlyThemeChanged) {
-                            ShiftAlarmScheduler.warmUpWatchService(this)
                             val count = ShiftAlarmScheduler.rescheduleAll(this)
                             ShiftWidgetProvider.updateAllWidgets(this)
                             val activeKipNow = persisted.effectiveKipForMonth(YearMonth.now())
@@ -151,12 +152,10 @@ class MainActivity : ComponentActivity() {
                         imagePickerLauncher.launch("image/*")
                     },
                     onTestAlarm = {
-                        ShiftAlarmScheduler.warmUpWatchService(this)
                         ShiftAlarmScheduler.scheduleTestAlarm(this, 5)
                         statusMessage = "Thử chuông sẽ kêu sau 5 giây và đồng bộ sang đồng hồ."
                     },
                     onTestWatchNotification = {
-                        ShiftAlarmScheduler.warmUpWatchService(this)
                         val kip = appSettings.effectiveKipForMonth(YearMonth.now())
                         val members = appSettings.effectiveKipMembersForMonth(YearMonth.now())[kip].orEmpty()
                         WatchNotifier.sendTestWatchNotification(this, kip, members)
@@ -164,7 +163,6 @@ class MainActivity : ComponentActivity() {
                     },
                     onStartNapCountdown = { totalSeconds, durationLabel ->
                         val safeSeconds = totalSeconds.coerceIn(1L, 24L * 3600L)
-                        ShiftAlarmScheduler.warmUpWatchService(this)
                         ShiftAlarmScheduler.startNapCountdownSeconds(this, safeSeconds, durationLabel)
                         appSettings = repo.getSettings()
                         statusMessage = "Đã bật đếm ngược $durationLabel."
@@ -178,6 +176,42 @@ class MainActivity : ComponentActivity() {
                         openManufacturerPermissionPage()
                     }
                 )
+
+                val draft = pendingImportDraft
+                if (draft != null) {
+                    ImportConfirmDialog(
+                        draft = draft,
+                        onConfirm = {
+                            pendingImportDraft = null
+                            applyParsedImportResult(
+                                year = draft.year,
+                                month = draft.month,
+                                schedules = draft.schedules,
+                                kipMembers = draft.kipMembers,
+                                otherRolesByKip = draft.otherRolesByKip,
+                                summaryText = draft.summaryText
+                            )
+                        },
+                        onDismiss = {
+                            pendingImportDraft = null
+                            statusMessage = "Đã hủy nhập lịch tháng %02d/%04d, giữ nguyên dữ liệu cũ.".format(draft.month, draft.year)
+                        },
+                        onRestoreBackup = if (draft.hasBackupForMonth) {
+                            {
+                                pendingImportDraft = null
+                                val restored = repo.restoreMonthBackup(YearMonth.of(draft.year, draft.month))
+                                if (restored) {
+                                    appSettings = repo.getSettings()
+                                    val count = ShiftAlarmScheduler.rescheduleAll(this)
+                                    ShiftWidgetProvider.updateAllWidgets(this)
+                                    statusMessage = "Đã khôi phục bản sao lưu tháng %02d/%04d và đồng bộ $count báo thức.".format(draft.month, draft.year)
+                                } else {
+                                    statusMessage = "Chưa có bản sao lưu cho tháng %02d/%04d.".format(draft.month, draft.year)
+                                }
+                            }
+                        } else null
+                    )
+                }
             }
         }
     }
@@ -238,7 +272,7 @@ class MainActivity : ComponentActivity() {
         val fileName = queryFileName(uri)
         val mimeType = contentResolver.getType(uri).orEmpty().lowercase()
         if (fileName.lowercase().endsWith(".pdf") || mimeType == "application/pdf") {
-            handlePdfImport(uri)
+            handlePdfImport(uri, fileName)
             return
         }
         val result = OfficeScheduleParser.parseDocumentUri(
@@ -248,7 +282,8 @@ class MainActivity : ComponentActivity() {
             targetYear = pendingYear,
             targetMonth = pendingMonth
         )
-        applyParsedImportResult(
+        requestConfirmImport(
+            sourceLabel = fileName,
             schedules = result.schedules,
             kipMembers = result.kipMembers,
             otherRolesByKip = result.otherRolesByKip,
@@ -256,7 +291,7 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    private fun handlePdfImport(uri: Uri) {
+    private fun handlePdfImport(uri: Uri, fileName: String) {
         statusMessage = "Đang đọc lịch trực từ file PDF..."
         lifecycleScope.launch(Dispatchers.IO) {
             try {
@@ -319,7 +354,8 @@ class MainActivity : ComponentActivity() {
                 withContext(Dispatchers.Main) {
                     if (bestSchedules.isNotEmpty() || bestMembers.isNotEmpty() || bestOtherRoles.isNotEmpty()) {
                         val crewNote = if (bestMembers.isNotEmpty()) " (kèm nhân sự ${bestMembers.size} kíp)" else ""
-                        applyParsedImportResult(
+                        requestConfirmImport(
+                            sourceLabel = "$fileName (trang $matchedPage)",
                             schedules = bestSchedules,
                             kipMembers = bestMembers,
                             otherRolesByKip = bestOtherRoles,
@@ -338,6 +374,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleImageOcrImport(uri: Uri) {
+        val fileName = queryFileName(uri)
         try {
             val image = InputImage.fromFilePath(this, uri)
             val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
@@ -349,7 +386,8 @@ class MainActivity : ComponentActivity() {
                         targetMonth = pendingMonth
                     )
                     if (result.schedules.isNotEmpty() || result.kipMembers.isNotEmpty() || result.otherRolesByKip.isNotEmpty()) {
-                        applyParsedImportResult(
+                        requestConfirmImport(
+                            sourceLabel = fileName,
                             schedules = result.schedules,
                             kipMembers = result.kipMembers,
                             otherRolesByKip = result.otherRolesByKip,
@@ -367,14 +405,41 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun requestConfirmImport(
+        sourceLabel: String,
+        schedules: List<DaySchedule>,
+        kipMembers: Map<String, String>,
+        otherRolesByKip: Map<String, List<RolePersonnelEntry>>,
+        summaryText: String
+    ) {
+        if (schedules.isEmpty() && kipMembers.isEmpty() && otherRolesByKip.isEmpty()) {
+            statusMessage = summaryText
+            return
+        }
+        val ym = YearMonth.of(pendingYear, pendingMonth)
+        pendingImportDraft = PendingImportDraft(
+            sourceLabel = sourceLabel,
+            year = pendingYear,
+            month = pendingMonth,
+            schedules = schedules,
+            kipMembers = kipMembers,
+            otherRolesByKip = otherRolesByKip,
+            summaryText = summaryText,
+            hasBackupForMonth = repo.hasMonthBackup(ym)
+        )
+    }
+
     private fun applyParsedImportResult(
+        year: Int,
+        month: Int,
         schedules: List<DaySchedule>,
         kipMembers: Map<String, String>,
         otherRolesByKip: Map<String, List<RolePersonnelEntry>>,
         summaryText: String
     ) {
         if (schedules.isNotEmpty() || kipMembers.isNotEmpty() || otherRolesByKip.isNotEmpty()) {
-            val ym = YearMonth.of(pendingYear, pendingMonth)
+            val ym = YearMonth.of(year, month)
+            repo.backupMonthBeforeImport(ym)
             if (kipMembers.isNotEmpty()) {
                 repo.upsertMonthlyKipMembers(ym, kipMembers)
             }
