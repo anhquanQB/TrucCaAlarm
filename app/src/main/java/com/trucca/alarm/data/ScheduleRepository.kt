@@ -16,6 +16,12 @@ import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.YearMonth
 
+data class MonthBackupSnapshot(
+    val schedules: List<DaySchedule> = emptyList(),
+    val kipMembers: Map<String, String> = emptyMap(),
+    val otherRoles: Map<String, List<RolePersonnelEntry>> = emptyMap()
+)
+
 class ScheduleRepository(context: Context) {
 
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -55,6 +61,65 @@ class ScheduleRepository(context: Context) {
         )
         cachedSettings = normalized
         prefs.edit().putString(KEY_SETTINGS, gson.toJson(normalized)).apply()
+    }
+
+    fun backupMonthBeforeImport(yearMonth: YearMonth) {
+        val settings = getSettings()
+        val key = settings.monthKey(yearMonth)
+        val prefix = "%04d-%02d-".format(yearMonth.year, yearMonth.monthValue)
+        val monthSchedules = getAllSchedules().values.filter { it.date.startsWith(prefix) }.sortedBy { it.date }
+        val monthMembers = settings.monthlyKipMembers[key].orEmpty()
+        val monthOtherRoles = settings.monthlyOtherRolesByKip[key].orEmpty()
+        if (monthSchedules.isEmpty() && monthMembers.isEmpty() && monthOtherRoles.isEmpty()) return
+
+        val backups = loadMonthBackups().toMutableMap()
+        backups[key] = MonthBackupSnapshot(
+            schedules = monthSchedules,
+            kipMembers = monthMembers,
+            otherRoles = monthOtherRoles
+        )
+        prefs.edit().putString(KEY_MONTH_BACKUPS, gson.toJson(backups)).apply()
+    }
+
+    fun hasMonthBackup(yearMonth: YearMonth): Boolean {
+        val key = getSettings().monthKey(yearMonth)
+        return loadMonthBackups().containsKey(key)
+    }
+
+    fun restoreMonthBackup(yearMonth: YearMonth): Boolean {
+        val settings = getSettings()
+        val key = settings.monthKey(yearMonth)
+        val backups = loadMonthBackups()
+        val snapshot = backups[key] ?: return false
+
+        val prefix = "%04d-%02d-".format(yearMonth.year, yearMonth.monthValue)
+        val nextSchedules = getAllSchedules().filterKeys { !it.startsWith(prefix) }.toMutableMap()
+        snapshot.schedules.forEach { nextSchedules[it.date] = it }
+        saveSchedulesMap(nextSchedules)
+
+        val nextMembers = settings.monthlyKipMembers.toMutableMap().apply {
+            if (snapshot.kipMembers.isEmpty()) remove(key) else put(key, snapshot.kipMembers)
+        }
+        val nextOtherRoles = settings.monthlyOtherRolesByKip.toMutableMap().apply {
+            if (snapshot.otherRoles.isEmpty()) remove(key) else put(key, snapshot.otherRoles)
+        }
+        saveSettings(
+            settings.copy(
+                monthlyKipMembers = nextMembers,
+                monthlyOtherRolesByKip = nextOtherRoles
+            )
+        )
+        return true
+    }
+
+    private fun loadMonthBackups(): Map<String, MonthBackupSnapshot> {
+        val raw = prefs.getString(KEY_MONTH_BACKUPS, null) ?: return emptyMap()
+        return try {
+            val type = object : TypeToken>() {}.type
+            gson.fromJson(raw, type) ?: emptyMap()
+        } catch (_: Exception) {
+            emptyMap()
+        }
     }
 
     fun upsertMonthlyKipMembers(yearMonth: YearMonth, importedMembers: Map<String, String>) {
@@ -458,6 +523,7 @@ class ScheduleRepository(context: Context) {
         private const val KEY_SETTINGS = "app_settings"
         private const val KEY_SCHEDULES = "day_schedules"
         private const val KEY_ORIGINAL_SCHEDULES = "original_day_schedules"
+        private const val KEY_MONTH_BACKUPS = "month_import_backups"
         private const val KEY_UNDO_STACK = "swap_undo_stack"
         private const val KEY_REDO_STACK = "swap_redo_stack"
         private const val KEY_LEARNED_SWAPS = "learned_swap_patterns"
