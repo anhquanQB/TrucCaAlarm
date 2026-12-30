@@ -24,6 +24,8 @@ data class ParseResult(
 
 object OfficeScheduleParser {
 
+    private const val TABLE_BREAK_TOKEN = "__TABLE_BREAK__"
+
     private val VI_UPPER_CHARS = setOf(
         'A', 'Ă', 'Â', 'B', 'C', 'D', 'Đ', 'E', 'Ê', 'G', 'H', 'I', 'K', 'L', 'M', 'N', 'O', 'Ô', 'Ơ', 'P', 'Q', 'R', 'S', 'T', 'U', 'Ư', 'V', 'X', 'Y',
         'Á', 'À', 'Ả', 'Ã', 'Ạ', 'Ắ', 'Ằ', 'Ẳ', 'Ẵ', 'Ặ', 'Ấ', 'Ầ', 'Ẩ', 'Ẫ', 'Ậ',
@@ -88,13 +90,17 @@ object OfficeScheduleParser {
             return timesheetResult
         }
 
-        // 2. Định dạng chuẩn 3 hàng Sáng / Chiều / Đêm (kể cả PDF bị ghép 2 ngày/cột như CC, AA, CD)
+        // 2. Tách theo từng bảng (bỏ qua bảng lịch 4 kíp phụ lục 3 để giữ lịch chính 5 kíp phụ lục 2)
+        val tableSegments = splitRowsByTable(rows)
+        val selectedScheduleRows = selectFiveKipScheduleSegment(tableSegments) ?: rows
+
         var dayRow: List<String>? = null
         var morningRow: List<String>? = null
         var afternoonRow: List<String>? = null
         var nightRow: List<String>? = null
 
-        for (row in rows) {
+        for (row in selectedScheduleRows) {
+            if (isTableBreak(row)) continue
             val cleaned = row.map { it.trim() }
             if (cleaned.all { it.isEmpty() }) continue
             val first = cleaned.firstOrNull { it.isNotEmpty() }?.lowercase().orEmpty()
@@ -168,6 +174,44 @@ object OfficeScheduleParser {
         )
     }
 
+    private fun isTableBreak(row: List<String>): Boolean =
+        row.size == 1 && row.firstOrNull()?.trim() == TABLE_BREAK_TOKEN
+
+    private fun splitRowsByTable(rows: List<List<String>>): List<List<List<String>>> {
+        val segments = mutableListOf<MutableList<List<String>>>()
+        var current = mutableListOf<List<String>>()
+        for (row in rows) {
+            if (isTableBreak(row)) {
+                if (current.isNotEmpty()) {
+                    segments.add(current)
+                    current = mutableListOf()
+                }
+            } else {
+                current.add(row)
+            }
+        }
+        if (current.isNotEmpty()) segments.add(current)
+        return segments
+    }
+
+    private fun selectFiveKipScheduleSegment(segments: List<List<List<String>>>): List<List<String>>? {
+        if (segments.size <= 1) return null
+        val candidates = segments.filter { seg ->
+            val shiftRows = seg.filter { r ->
+                val first = r.map { it.trim() }.firstOrNull { it.isNotEmpty() }?.lowercase().orEmpty()
+                first.startsWith("sáng") || first.startsWith("sang") ||
+                    first.startsWith("chiều") || first.startsWith("chieu") ||
+                    first.startsWith("đêm") || first.startsWith("dem") || first.startsWith("khuya")
+            }
+            if (shiftRows.isEmpty()) return@filter false
+            val kipsPresent = shiftRows.flatMap { expandShiftRowTokens(it) }.toSet()
+            "E" in kipsPresent && kipsPresent.size >= 4
+        }
+        return candidates.maxByOrNull { seg ->
+            seg.sumOf { expandShiftRowTokens(it).size }
+        }
+    }
+
     private fun expandShiftRowTokens(row: List<String>?): List<String> {
         if (row == null || row.size <= 1) return emptyList()
         val tokens = mutableListOf<String>()
@@ -214,6 +258,7 @@ object OfficeScheduleParser {
         var detectedMonth = targetMonth
 
         for (row in rows.take(15)) {
+            if (isTableBreak(row)) continue
             for (idx in row.indices) {
                 val cell = row[idx].trim()
                 val lower = cell.lowercase()
@@ -236,6 +281,7 @@ object OfficeScheduleParser {
 
         val kipRows = mutableMapOf<String, List<String>>()
         for (row in rows) {
+            if (isTableBreak(row)) continue
             val kipMatch = row.take(4).firstNotNullOfOrNull { cell ->
                 Regex("(?i)^k[íi]p\\s*([A-E])$").find(cell.trim())?.groupValues?.get(1)?.uppercase()
             }
@@ -249,9 +295,9 @@ object OfficeScheduleParser {
         val ym = YearMonth.of(detectedYear, detectedMonth)
         val maxDay = ym.lengthOfMonth()
 
-        // Tìm hàng chứa ngày (YYYY-MM-DD, Excel serial date 40000..60000 hoặc số 1..31)
         var colToDay = mapOf<Int, Int>()
         for (row in rows.take(18)) {
+            if (isTableBreak(row)) continue
             val candidate = mutableMapOf<Int, Int>()
             row.forEachIndexed { colIdx, rawCell ->
                 val day = parseExcelOrTextDay(rawCell, maxDay)
@@ -267,7 +313,6 @@ object OfficeScheduleParser {
 
         if (colToDay.isEmpty()) return null
 
-        // Đối chiếu nhân sự từng Kíp từ bảng chấm công chi tiết nếu có cùng file
         val membersByPersonShift = matchPersonsWithKipSchedules(rows, colToDay, kipRows)
         val mergedMembers = linkedMapOf<String, String>()
         DefaultScheduleData.ALL_KIPS.forEach { k ->
@@ -328,19 +373,16 @@ object OfficeScheduleParser {
         val cell = rawCell.trim()
         if (cell.isEmpty()) return null
 
-        // Dạng ISO YYYY-MM-DD hoặc YYYY-MM-DD HH:mm:ss
         Regex("^(\\d{4})-(\\d{2})-(\\d{2})").find(cell)?.let { m ->
             val d = m.groupValues[3].toIntOrNull()
             if (d != null && d in 1..maxDay) return d
         }
 
-        // Dạng DD/MM/YYYY hoặc DD-MM
         Regex("^(\\d{1,2})[/\\-](\\d{1,2})(?:[/\\-]\\d{2,4})?$").find(cell)?.let { m ->
             val d = m.groupValues[1].toIntOrNull()
             if (d != null && d in 1..maxDay) return d
         }
 
-        // Dạng Excel serial date (ví dụ 46082 -> 2026-03-01)
         val numeric = cell.toDoubleOrNull()
         if (numeric != null) {
             val asInt = numeric.toInt()
@@ -363,6 +405,7 @@ object OfficeScheduleParser {
     ): Map<String, String> {
         val matched = linkedMapOf<String, MutableList<String>>()
         for (row in rows) {
+            if (isTableBreak(row)) continue
             val stt = row.getOrNull(0)?.trim()?.toIntOrNull() ?: continue
             if (stt <= 0) continue
             val rawName = row.getOrNull(1)?.trim().orEmpty()
@@ -482,6 +525,7 @@ object OfficeScheduleParser {
         val lower = text.lowercase()
         return lower.contains("tc tđđk") ||
             lower.contains("trực chính tự động điều khiển") ||
+            lower.contains("trực chính tự động điền khiển") ||
             lower.contains("trực chính tự động điền khiến") ||
             Regex("\\btđđk\\b").containsMatchIn(lower)
     }
@@ -496,7 +540,6 @@ object OfficeScheduleParser {
         if (joined.contains("phụ lục 2") || joined.contains("phu luc 2")) return true
         if (joined.contains("lịch học tập") || joined.contains("lịch trực ca")) return true
 
-        // Nếu hàng toàn là số ngày (1..31) hoặc mã thứ (T2..CN) thì chắc chắn là bảng lịch chứ không phải nhân sự
         val dayOrWeekdayCount = nonEmpty.count { cell ->
             val up = cell.uppercase()
             up in setOf("T2", "T3", "T4", "T5", "T6", "T7", "CN") ||
@@ -511,6 +554,10 @@ object OfficeScheduleParser {
         val fallbackCrew = linkedMapOf<String, MutableList<String>>()
 
         for (row in rows) {
+            if (isTableBreak(row)) {
+                kipColMap = emptyMap()
+                continue
+            }
             val cleaned = row.map { it.trim() }
             if (cleaned.all { it.isEmpty() }) continue
 
@@ -557,6 +604,10 @@ object OfficeScheduleParser {
         val collectedByKip = linkedMapOf<String, MutableList<RolePersonnelEntry>>()
 
         for (row in rows) {
+            if (isTableBreak(row)) {
+                kipColMap = emptyMap()
+                continue
+            }
             val cleaned = row.map { it.trim() }
             if (cleaned.all { it.isEmpty() }) continue
 
@@ -775,6 +826,11 @@ object OfficeScheduleParser {
                         currentRow?.let { rows.add(it) }
                         currentRow = null
                     }
+                    "w:tbl" -> {
+                        if (rows.isNotEmpty() && !isTableBreak(rows.last())) {
+                            rows.add(listOf(TABLE_BREAK_TOKEN))
+                        }
+                    }
                 }
             }
             event = parser.next()
@@ -813,6 +869,9 @@ object OfficeScheduleParser {
         val allRows = mutableListOf<List<String>>()
         for ((_, sheetBytes) in sheetEntries.sortedBy { it.first }) {
             allRows.addAll(parseSheetXml(sheetBytes, sharedStrings))
+            if (allRows.isNotEmpty() && !isTableBreak(allRows.last())) {
+                allRows.add(listOf(TABLE_BREAK_TOKEN))
+            }
         }
 
         val combinedResult = parseRowsMatrix(allRows, targetYear, targetMonth)
