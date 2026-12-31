@@ -116,7 +116,7 @@ class ScheduleRepository(context: Context) {
         val raw = prefs.getString(KEY_MONTH_BACKUPS, null) ?: return emptyMap()
         return try {
             val type = object : TypeToken>() {}.type
-            gson.fromJson(raw, type) ?: emptyMap()
+            gson.fromJson>(raw, type) ?: emptyMap()
         } catch (_: Exception) {
             emptyMap()
         }
@@ -371,7 +371,7 @@ class ScheduleRepository(context: Context) {
         val raw = prefs.getString(key, null) ?: return emptyList()
         return try {
             val type = object : TypeToken<List<List<DaySchedule>>>() {}.type
-            gson.fromJson(raw, type) ?: emptyList()
+            gson.fromJson<List<List<DaySchedule>>>(raw, type) ?: emptyList()
         } catch (_: Exception) {
             emptyList()
         }
