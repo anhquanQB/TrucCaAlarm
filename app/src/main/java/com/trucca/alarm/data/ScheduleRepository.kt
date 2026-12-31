@@ -112,11 +112,16 @@ class ScheduleRepository(context: Context) {
         return true
     }
 
-   private fun loadMonthBackups(): Map<String, MonthBackupSnapshot> {
+private fun loadMonthBackups(): Map<String, MonthBackupSnapshot> {
         val raw = prefs.getString(KEY_MONTH_BACKUPS, null) ?: return emptyMap()
         return try {
-            val type = object : TypeToken() {}.type
-            gson.fromJson(raw, type) ?: emptyMap()
+            val mapType = TypeToken.getParameterized(
+                Map::class.java,
+                String::class.java,
+                MonthBackupSnapshot::class.java
+            ).type
+            @Suppress("UNCHECKED_CAST")
+            gson.fromJson(raw, mapType) as? Map<String, MonthBackupSnapshot> ?: emptyMap()
         } catch (_: Exception) {
             emptyMap()
         }
