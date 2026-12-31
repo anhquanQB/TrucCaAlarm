@@ -112,16 +112,16 @@ class ScheduleRepository(context: Context) {
         return true
     }
 
-    private fun loadMonthBackups(): Map<String, MonthBackupSnapshot> {
+   private fun loadMonthBackups(): Map<String, MonthBackupSnapshot> {
         val raw = prefs.getString(KEY_MONTH_BACKUPS, null) ?: return emptyMap()
         return try {
-            val type = object : TypeToken>() {}.type
-            gson.fromJson>(raw, type) ?: emptyMap()
+            val type = object : TypeToken() {}.type
+            gson.fromJson(raw, type) ?: emptyMap()
         } catch (_: Exception) {
             emptyMap()
         }
     }
-
+   
     fun upsertMonthlyKipMembers(yearMonth: YearMonth, importedMembers: Map<String, String>) {
         if (importedMembers.isEmpty()) return
         val current = getSettings()
